@@ -285,3 +285,24 @@ launchctl kickstart -k gui/$(id -u)/local.usage-hub
 Startup applies schema migrations automatically. The first background scan
 replays available logs and refreshes request matches/counts; refresh the dashboard
 after that scan completes. No manual database reset or cutover deletion is needed.
+
+## Repository
+
+Mirrored to two hosts, both tracking `main`:
+
+| Remote | URL | Notes |
+|---|---|---|
+| Forgejo | `ssh://git@<forgejo-host>:222/example/usage-hub.git` | self-hosted, reachable over Tailscale only |
+| GitHub | `https://github.com/Lanture1064/usage-hub` | private mirror |
+
+`origin` is the Forgejo repo and carries **both** push URLs, so a single push
+updates both hosts:
+
+```bash
+git remote -v          # origin lists 2 push URLs, github is fetch-only
+git push               # writes to Forgejo, then GitHub
+git fetch origin       # reads from Forgejo only
+```
+
+If the two ever drift, push explicitly with `git push origin main` and check
+`git ls-remote origin refs/heads/main` against `git ls-remote github`.
