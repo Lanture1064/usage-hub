@@ -306,3 +306,16 @@ git fetch origin       # reads from Forgejo only
 
 If the two ever drift, push explicitly with `git push origin main` and check
 `git ls-remote origin refs/heads/main` against `git ls-remote github`.
+
+## CI
+
+Two workflows run the same suite:
+
+| Workflow | Host | Runner |
+|---|---|---|
+| `.github/workflows/ci.yml` | GitHub | GitHub-hosted `ubuntu-latest`, Python 3.12 |
+| `.forgejo/workflows/ci.yml` | Forgejo | self-hosted `ubuntu-latest` label on the self-hosted box (WSL2 + Docker) |
+
+Both install `requirements.txt` into a fresh virtualenv and run `pytest -q`.
+The Forgejo job skips `setup-python`, since that runner image only carries the
+system interpreter.
