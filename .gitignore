@@ -1,0 +1,32 @@
+# --- secrets / local config ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- runtime data ---
+usage.db
+usage.db-*
+*.sqlite
+*.sqlite3
+*.log
+*.log.*
+
+# --- editors / OS ---
+.DS_Store
+.idea/
+.vscode/
+*.swp

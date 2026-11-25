@@ -1,0 +1,9 @@
+# Optional per-model prices, in the listed currency per 1M tokens.
+# Only used when a log has no reported cost. Unlisted models stay "unknown".
+models: {}
+  # deepseek-flash:
+  #   provider: deepseek
+  #   currency: CNY
+  #   input: 0.5
+  #   output: 2.0
+  #   cache_read: 0.1

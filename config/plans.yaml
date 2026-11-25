@@ -1,0 +1,16 @@
+# Subscription plans. monthly_tokens is optional; leave null when the provider
+# exposes no public quota. It only drives the progress bar in the dashboard.
+plans:
+  zhipu:
+    label: 智谱 GLM Coding Plan
+    monthly_tokens: null
+  kimi:
+    label: Kimi Code
+    monthly_tokens: null
+  commandcode:
+    label: CommandCode
+    monthly_tokens: null
+    monthly_credits_usd: 70
+  codex:
+    label: OpenAI Codex
+    monthly_tokens: null

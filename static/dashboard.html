@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Usage Hub</title>
+<style>
+  :root {
+    --bg: #0f1218;
+    --panel: #171c25;
+    --panel-2: #1f2632;
+    --line: #2a3342;
+    --text: #e7ecf3;
+    --muted: #8b97a8;
+    --accent: #5b9dff;
+    --good: #3ecf8e;
+    --warn: #f0a04b;
+    --bad: #f0616d;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  .spacer { flex: 1; }
+  .ranges { display: flex; flex-wrap: wrap; gap: 6px; background: var(--panel); padding: 4px; border-radius: 10px; border: 1px solid var(--line); }
+  .ranges button {
+    background: transparent; color: var(--muted); border: 0; padding: 6px 12px;
+    border-radius: 7px; cursor: pointer; font-size: 13px;
+  }
+  .ranges button.on { background: var(--panel-2); color: var(--text); }
+  .ghost {
+    background: var(--panel); color: var(--muted); border: 1px solid var(--line);
+    border-radius: 9px; padding: 7px 12px; cursor: pointer;
+  }
+  .ghost:hover { color: var(--text); }
+  .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px 18px; min-width: 0;
+  }
+  .card .label { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .card .value { font-size: 24px; font-weight: 650; letter-spacing: .2px; overflow-wrap: anywhere; }
+  .card .sub { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px; margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 14px; margin: 0 0 14px; color: var(--muted); font-weight: 550; letter-spacing: .3px; }
+  .panel h2 .hint { font-size: 11px; font-weight: 400; opacity: .7; margin-left: 8px; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .panel-head h2 { margin: 0; }
+  .ranges.small { padding: 3px; }
+  .ranges.small button { padding: 4px 10px; font-size: 12px; }
+  .chart-box { max-width: 900px; margin: 0 auto; position: relative; }
+  .chart-tip {
+    position: absolute; z-index: 5; min-width: 190px; pointer-events: none;
+    background: rgba(23, 28, 37, .97); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; font-size: 12px;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, .45);
+  }
+  .chart-tip .tip-date { color: var(--muted); font-size: 11px; margin-bottom: 7px; }
+  .chart-tip .tip-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 2px 0; }
+  .chart-tip .tip-name { display: flex; align-items: center; color: var(--muted); }
+  .chart-tip .tip-val { color: var(--text); font-variant-numeric: tabular-nums; }
+  .chart-tip .tip-total {
+    display: flex; align-items: center; justify-content: space-between; gap: 18px;
+    border-top: 1px solid var(--line); margin-top: 7px; padding-top: 7px; font-weight: 600;
+  }
+  .chart-tip .tip-empty { color: var(--muted); }
+  svg { width: 100%; height: auto; display: block; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); font-size: 13px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: 0; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; flex: none; }
+  .pill { font-size: 11px; padding: 2px 7px; border-radius: 20px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+  .pill.ok { color: var(--good); }
+  .pill.err { color: var(--bad); }
+  .balance-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .balance-grid .quota { order: -1; }
+  .balance-grid > .empty { grid-column: 1 / -1; }
+  .balance-card {
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px 16px; min-width: 0;
+  }
+  .balance-card .head { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .balance-card .head strong { color: var(--text); font-weight: 600; font-size: 13px; }
+  .balance-card .value { font-size: 22px; font-weight: 650; letter-spacing: .2px; overflow-wrap: anywhere; }
+  .balance-card .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .meter { margin-top: 10px; }
+  .meter-row { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
+  .bar { height: 6px; background: #131820; border-radius: 6px; overflow: hidden; margin-top: 6px; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .share { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+  .share .bar { width: 64px; margin: 0; flex: none; }
+  .empty { color: var(--muted); font-size: 13px; padding: 18px 0; text-align: center; }
+  .error { color: var(--bad); font-size: 13px; }
+  footer { color: var(--muted); font-size: 12px; display: flex; gap: 16px; flex-wrap: wrap; margin-top: 20px; }
+  dialog {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 22px; width: min(420px, 92vw);
+  }
+  dialog::backdrop { background: rgba(0,0,0,.6); }
+  dialog h3 { margin: 0 0 10px; font-size: 16px; }
+  dialog p { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+  dialog input {
+    width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--text);
+    border-radius: 8px; padding: 10px 12px; font: inherit; margin-bottom: 14px;
+  }
+  dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
+  @media (max-width: 980px) {
+    .balance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 860px) {
+    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 620px) {
+    .balance-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 560px) {
+    .cards { grid-template-columns: 1fr; }
+    header { gap: 10px; }
+    .spacer { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>LLM Usage Hub</h1>
+    <span class="pill" id="conn">连接中…</span>
+    <div class="spacer"></div>
+    <div class="ranges" id="ranges">
+      <button data-days="1">今日</button>
+      <button data-days="7">7 天</button>
+      <button data-days="30" class="on">30 天</button>
+      <button data-days="month">本月</button>
+    </div>
+    <button class="ghost" id="tokenBtn">API Token</button>
+  </header>
+
+  <section class="cards">
+    <div class="card"><div class="label">今日 Token</div><div class="value" id="todayTokens">—</div><div class="sub" id="todayCalls">—</div></div>
+    <div class="card"><div class="label">今日成本</div><div class="value" id="todayCost">—</div><div class="sub">实报/估算金额 · CommandCode 为额度消耗</div></div>
+    <div class="card"><div class="label">本月成本</div><div class="value" id="monthCost">—</div><div class="sub" id="monthTokens">—</div></div>
+    <div class="card"><div class="label">最近采集</div><div class="value" id="lastRun" style="font-size:18px">—</div><div class="sub" id="eventCount">—</div></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>每日 Token <span class="hint">悬停某一天查看各渠道用量</span></h2>
+      <div class="ranges small" id="chartMode">
+        <button data-mode="provider" class="on">供应商</button>
+        <button data-mode="client">客户端</button>
+      </div>
+    </div>
+    <div class="chart-box">
+      <svg id="chart" viewBox="0 0 720 260" role="img" aria-label="每日 token 用量"></svg>
+      <div id="chartTip" class="chart-tip" role="tooltip" hidden></div>
+    </div>
+    <div id="legend" style="display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;color:var(--muted);font-size:12px"></div>
+  </section>
+
+  <section class="panel">
+    <h2>余额与额度</h2>
+    <div id="balances" class="balance-grid"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>magpie 网关 <span class="hint">网关自身口径：延迟、失败、模型替换，与成本账分开</span></h2>
+    <div id="gateway"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>供应商用量</h2>
+    <div id="providerTable"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>客户端用量 <span class="hint">按发起方分账：同一笔请求，上表看钱记谁账上，这里看谁发起的</span></h2>
+    <div id="clientTable"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>采集来源</h2>
+    <div id="sources"><div class="empty">加载中…</div></div>
+  </section>
+
+  <footer>
+    <span id="rangeLabel">—</span>
+    <span>数据来自本机日志/会话与官方接口</span>
+    <span>CommandCode 的 $ 金额是 GOAT 额度消耗，不是额外扣款</span>
+  </footer>
+</div>
+
+<dialog id="tokenDialog">
+  <h3>API Token</h3>
+  <p>输入 USAGE_API_TOKEN。仅保存在本机浏览器 localStorage。</p>
+  <input id="tokenInput" type="password" autocomplete="off" placeholder="Bearer token">
+  <div class="actions">
+    <button class="ghost" id="tokenCancel">取消</button>
+    <button class="ghost" id="tokenSave" style="color:var(--accent)">保存并刷新</button>
+  </div>
+</dialog>
+
+<script>
+const COLORS = {
+  deepseek: "#4d8bf0",
+  kimi: "#9b6bff",
+  zhipu: "#21b573",
+  commandcode: "#f0a04b",
+  minimax: "#42c0c7",
+  codex: "#d4d4d4",
+  fireworks: "#ff8a4c",
+  digitalocean: "#00a6a6",
+  opencode: "#e05d7a",
+  "opencode-zen": "#e05d7a",
+  "opencode-go": "#b03a68",
+  apiconnect: "#8e7cc3",
+  "ablitaration-ai": "#c9a227",
+  google: "#4285f4",
+  strata: "#5c6bc0",
+  "strata-4090": "#7986cb",
+  unknown: "#7d8798",
+};
+const hashToken = new URLSearchParams(location.hash.slice(1)).get("token");
+if (hashToken) {
+  localStorage.setItem("usageHubToken", hashToken);
+  history.replaceState(null, "", location.pathname + location.search);
+}
+const state = {
+  token: localStorage.getItem("usageHubToken") || "",
+  days: "30",
+  chartMode: "provider",
+  timer: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const color = (provider) => COLORS[provider] || COLORS.unknown;
+
+function localDate(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function rangeParams() {
+  const now = new Date();
+  const start = new Date(now);
+  if (state.days === "month") {
+    start.setDate(1);
+  } else {
+    start.setDate(now.getDate() - (parseInt(state.days, 10) - 1));
+  }
+  return { from: localDate(start), to: localDate(now) };
+}
+
+async function api(path) {
+  const headers = {};
+  if (state.token) headers["Authorization"] = "Bearer " + state.token;
+  const res = await fetch(path, { headers });
+  if (res.status === 401) {
+    openTokenDialog();
+    throw new Error("unauthorized");
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`${res.status} ${text}`);
+  }
+  return res.json();
+}
+
+function fmtInt(n) {
+  return new Intl.NumberFormat("zh-CN").format(Math.round(n || 0));
+}
+function fmtCalls(item) {
+  if (item.calls != null) return fmtInt(item.calls);
+  return item.known_calls > 0 ? `≥ ${fmtInt(item.known_calls)}` : "未知";
+}
+function fmtCompact(n) {
+  return new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 }).format(n || 0);
+}
+function fmtAxis(n) {
+  if (n >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, "")}亿`;
+  if (n >= 1e4) return `${Math.round(n / 1e4)}万`;
+  return String(Math.round(n || 0));
+}
+function fmtMoney(cost) {
+  if (!cost || !Object.keys(cost).length) return "订阅/未计费";
+  const symbols = { CNY: "¥", USD: "$" };
+  return Object.entries(cost)
+    .map(([cur, val]) => {
+      const n = Number(val);
+      const digits = n > 0 && n < 0.01 ? 4 : 2;
+      return `${symbols[cur] || cur + " "}${n.toFixed(digits)}`;
+    })
+    .join(" + ");
+}
+function fmtTime(ms) {
+  if (!ms) return "—";
+  const d = new Date(ms);
+  return d.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function renderCards(summary) {
+  const today = summary.today || { tokens: {}, cost: {}, calls: 0 };
+  const month = summary.month || { tokens: {}, cost: {}, calls: 0 };
+  $("todayTokens").textContent = fmtCompact(today.tokens.total);
+  $("todayCalls").textContent = `${fmtCalls(today)} 次调用`;
+  $("todayCost").textContent = fmtMoney(today.cost);
+  $("monthCost").textContent = fmtMoney(month.cost);
+  $("monthTokens").textContent = `${fmtCompact(month.tokens.total)} tokens · ${fmtCalls(month)} 次调用`;
+  $("rangeLabel").textContent = `${summary.range.from.slice(0, 10)} → ${summary.range.to.slice(0, 10)}`;
+}
+
+function renderChart(rows) {
+  const svg = $("chart");
+  const tip = $("chartTip");
+  tip.hidden = true;
+  svg.textContent = "";
+  svg.onpointermove = null;
+  svg.onpointerleave = null;
+  const byClient = state.chartMode === "client";
+  const seriesKey = (row) => (byClient ? row.client : row.provider);
+  const seriesColor = (key) => (byClient ? clientColor(key) : color(key));
+  const seriesLabel = (key) => (byClient ? clientLabel(key) : key);
+  const days = [...new Set(rows.map((r) => r.bucket))].sort();
+  const series = [...new Set(rows.map(seriesKey))];
+  $("legend").textContent = "";
+  series.forEach((key) => {
+    const item = el("span");
+    const dot = el("span", "dot");
+    dot.style.background = seriesColor(key);
+    item.append(dot, document.createTextNode(seriesLabel(key)));
+    $("legend").append(item);
+  });
+
+  if (!days.length) {
+    const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    text.setAttribute("x", "360");
+    text.setAttribute("y", "130");
+    text.setAttribute("text-anchor", "middle");
+    text.setAttribute("fill", "#8b97a8");
+    text.textContent = "该区间暂无数据";
+    svg.append(text);
+    return;
+  }
+
+  const W = 720, H = 260, left = 64, right = 12, top = 14, bottom = 34;
+  const plotW = W - left - right, plotH = H - top - bottom;
+  const byDay = new Map(days.map((d) => [d, new Map()]));
+  rows.forEach((row) => byDay.get(row.bucket).set(seriesKey(row), row.tokens.total));
+  const totals = days.map((d) => [...byDay.get(d).values()].reduce((a, b) => a + b, 0));
+  const max = Math.max(...totals, 1);
+  const slot = plotW / days.length;
+  const barW = Math.max(2, Math.min(28, slot * 0.68));
+
+  for (let i = 0; i <= 3; i++) {
+    const y = top + (plotH * i) / 3;
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", left); line.setAttribute("x2", W - right);
+    line.setAttribute("y1", y); line.setAttribute("y2", y);
+    line.setAttribute("stroke", "#2a3342"); line.setAttribute("stroke-width", "1");
+    svg.append(line);
+    const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    label.setAttribute("x", left - 8); label.setAttribute("y", y + 4);
+    label.setAttribute("text-anchor", "end"); label.setAttribute("fill", "#8b97a8");
+    label.setAttribute("font-size", "10");
+    label.textContent = fmtAxis(max * (1 - i / 3));
+    svg.append(label);
+  }
+
+  const hoverBand = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  hoverBand.setAttribute("x", left); hoverBand.setAttribute("y", top);
+  hoverBand.setAttribute("width", slot); hoverBand.setAttribute("height", plotH);
+  hoverBand.setAttribute("fill", "transparent");
+  hoverBand.setAttribute("pointer-events", "none");
+  svg.append(hoverBand);
+
+  days.forEach((day, index) => {
+    const x = left + slot * index + (slot - barW) / 2;
+    let y = top + plotH;
+    series.forEach((key) => {
+      const value = byDay.get(day).get(key) || 0;
+      if (!value) return;
+      const height = (value / max) * plotH;
+      y -= height;
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", x); rect.setAttribute("y", y);
+      rect.setAttribute("width", barW); rect.setAttribute("height", height);
+      rect.setAttribute("fill", seriesColor(key)); rect.setAttribute("rx", "2");
+      svg.append(rect);
+    });
+    if (index === 0 || index === days.length - 1 || index === Math.floor(days.length / 2)) {
+      const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      label.setAttribute("x", left + slot * index + slot / 2);
+      label.setAttribute("y", H - 12);
+      label.setAttribute("text-anchor", "middle"); label.setAttribute("fill", "#8b97a8");
+      label.setAttribute("font-size", "10");
+      label.textContent = day.slice(5);
+      svg.append(label);
+    }
+  });
+
+  const hideTip = () => {
+    tip.hidden = true;
+    hoverBand.setAttribute("fill", "transparent");
+  };
+  svg.onpointerleave = hideTip;
+  svg.onpointermove = (event) => {
+    const box = svg.getBoundingClientRect();
+    if (!box.width) return;
+    const viewX = ((event.clientX - box.left) / box.width) * W;
+    const index = Math.floor((viewX - left) / slot);
+    if (index < 0 || index >= days.length) {
+      hideTip();
+      return;
+    }
+
+    const day = days[index];
+    const entries = series
+      .map((key) => ({ key, value: byDay.get(day).get(key) || 0 }))
+      .filter((entry) => entry.value > 0)
+      .sort((a, b) => b.value - a.value);
+
+    tip.textContent = "";
+    const weekday = "日一二三四五六"[new Date(`${day}T00:00:00`).getDay()];
+    tip.append(el("div", "tip-date", `${day} 周${weekday}`));
+    if (!entries.length) {
+      tip.append(el("div", "tip-empty", "无用量"));
+    }
+    entries.forEach((entry) => {
+      const row = el("div", "tip-row");
+      const name = el("span", "tip-name");
+      const dot = el("span", "dot");
+      dot.style.background = seriesColor(entry.key);
+      name.append(dot, document.createTextNode(seriesLabel(entry.key)));
+      row.append(name, el("span", "tip-val", fmtInt(entry.value)));
+      tip.append(row);
+    });
+    const total = el("div", "tip-total");
+    total.append(el("span", "", "合计"), el("span", "tip-val", `${fmtInt(totals[index])} tokens`));
+    tip.append(total);
+    tip.hidden = false;
+
+    hoverBand.setAttribute("x", left + slot * index);
+    hoverBand.setAttribute("fill", "rgba(91, 157, 255, .08)");
+
+    const parent = svg.parentElement.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let x = event.clientX - parent.left + 14;
+    let y = event.clientY - parent.top + 14;
+    if (x + tw > parent.width - 8) x = event.clientX - parent.left - tw - 14;
+    if (y + th > parent.height - 8) y = event.clientY - parent.top - th - 14;
+    tip.style.left = `${Math.max(8, x)}px`;
+    tip.style.top = `${Math.max(8, y)}px`;
+  };
+}
+
+function renderProviders(summary) {
+  const host = $("providerTable");
+  host.textContent = "";
+  const items = summary.by_provider || [];
+  if (!items.length) {
+    host.append(el("div", "empty", "该区间暂无用量"));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["供应商", "调用", "输入", "输出", "缓存读", "成本", "口径"].forEach((name, i) => {
+    head.append(el("th", i > 0 ? "num" : "", name));
+  });
+  table.append(head);
+  items.forEach((item) => {
+    const tr = el("tr");
+    const name = el("td");
+    const dot = el("span", "dot");
+    dot.style.background = color(item.provider);
+    name.append(dot, document.createTextNode(item.label));
+    tr.append(name);
+    tr.append(el("td", "num", fmtCalls(item)));
+    tr.append(el("td", "num", fmtInt(item.tokens.input)));
+    tr.append(el("td", "num", fmtInt(item.tokens.output)));
+    tr.append(el("td", "num", fmtInt(item.tokens.cache_read)));
+    const credit = item.provider === "commandcode";
+    tr.append(el("td", "num", credit ? `≈ ${fmtMoney(item.cost)}` : fmtMoney(item.cost)));
+    const mode = el("td", "num");
+    const label = credit
+      ? "GOAT 额度"
+      : { reported: "实报", included: "订阅", computed: "估算", unknown: "未知", mixed: "混合" }[item.cost_mode] || item.cost_mode;
+    mode.append(el("span", "pill", label));
+    tr.append(mode);
+    table.append(tr);
+  });
+  host.append(table);
+}
+
+function money(currency, value) {
+  if (value == null) return "—";
+  const symbol = currency === "USD" ? "$" : currency === "CNY" ? "¥" : currency ? `${currency} ` : "";
+  return `${symbol}${Number(value).toFixed(2)}`;
+}
+
+function quotaMeter(w) {
+  const used = Number(w.used ?? 0);
+  const limit = Number(w.limit ?? 0);
+  const pct = w.used_pct != null ? Number(w.used_pct) : limit ? (used / limit) * 100 : 0;
+  let text;
+  if (w.unit === "USD") {
+    text = `${money("USD", w.used)} / ${money("USD", w.limit)}`;
+  } else if (w.used_pct != null && !w.limit) {
+    text = `${Number(w.used_pct).toFixed(0)}% 已用`;
+  } else if (w.limit != null) {
+    text = `${fmtInt(used)} / ${fmtInt(limit)}`;
+  } else {
+    text = `${fmtInt(used)}`;
+  }
+  const wrap = el("div", "meter");
+  const row = el("div", "meter-row");
+  row.append(el("span", "", `${w.label} ${text}`));
+  if (w.reset_at_ms) row.append(el("span", "", `${fmtTime(w.reset_at_ms)} 重置`));
+  wrap.append(row);
+  const bar = el("div", "bar");
+  const fill = el("i");
+  fill.style.width = `${Math.min(100, Math.max(0, pct)).toFixed(1)}%`;
+  bar.append(fill);
+  wrap.append(bar);
+  return wrap;
+}
+
+function cardShell(provider, label, pill, kind) {
+  const card = el("div", "balance-card");
+  if (kind) card.classList.add(kind);
+  const head = el("div", "head");
+  const dot = el("span", "dot");
+  dot.style.background = color(provider);
+  head.append(dot, el("strong", "", label));
+  if (pill) head.append(el("span", "pill", pill));
+  card.append(head);
+  return card;
+}
+
+function renderBalances(data) {
+  const host = $("balances");
+  host.textContent = "";
+  const balances = data.balances || [];
+  const quotas = data.quotas || [];
+  const spends = data.spends || [];
+  const plans = data.plans || {};
+  if (!balances.length && !quotas.length && !spends.length && !Object.keys(plans).length) {
+    host.append(el("div", "empty", "暂无余额或订阅配置"));
+    return;
+  }
+  balances.forEach((item) => {
+    const card = cardShell(item.provider, item.label, null, "balance");
+    card.append(el("div", "value", money(item.currency, item.total)));
+    card.append(el("div", "meta", item.note || `更新于 ${fmtTime(item.as_of_ms)}`));
+    host.append(card);
+  });
+  spends.forEach((item) => {
+    const card = cardShell(item.provider, item.label, null, "spend");
+    card.append(el("div", "value", money(item.currency, item.total)));
+    card.append(el("div", "meta", item.note || `更新于 ${fmtTime(item.as_of_ms)}`));
+    host.append(card);
+  });
+  quotas.forEach((item) => {
+    const card = cardShell(item.provider, item.label, item.plan_label, "quota");
+    const windows = item.windows && item.windows.length
+      ? item.windows
+      : [
+          item.five_hour && { label: "5 小时", used: item.five_hour.used, limit: item.five_hour.cap, unit: "USD", reset_at_ms: item.five_hour.reset_at_ms },
+          item.weekly && { label: "本周", used: item.weekly.used, limit: item.weekly.cap, unit: "USD", reset_at_ms: item.weekly.reset_at_ms },
+        ].filter(Boolean);
+    let value = item.note || "—";
+    let meta = "";
+    if (item.remaining_credits != null && item.monthly_cap != null) {
+      value = `${money(item.currency, item.remaining_credits)} / ${money(item.currency, item.monthly_cap)}`;
+      meta = "剩余月度额度";
+    } else if (windows.length) {
+      const primary = windows.find((w) => w.used_pct != null && w.limit == null)
+        || windows.find((w) => w.remaining != null && w.limit != null)
+        || windows[0];
+      if (primary.used_pct != null) {
+        value = `${Math.max(0, 100 - Number(primary.used_pct)).toFixed(0)}% 可用`;
+        meta = `${primary.label}窗口`;
+      } else if (primary.remaining != null && primary.limit != null) {
+        value = `${fmtInt(primary.remaining)} / ${fmtInt(primary.limit)}`;
+        meta = `${primary.label}剩余`;
+      } else if (primary.limit != null) {
+        value = `${fmtInt(Math.max(0, Number(primary.limit) - Number(primary.used || 0)))} / ${fmtInt(primary.limit)}`;
+        meta = `${primary.label}剩余`;
+      }
+    }
+    card.append(el("div", "value", value));
+    if (meta) card.append(el("div", "meta", meta));
+    if (item.extra && item.extra.sample_at_ms) {
+      const bits = [`快照 ${fmtTime(item.extra.sample_at_ms)}`];
+      const stale = item.extra.stale_windows || [];
+      if (stale.length) bits.push(`${stale.join("、")}窗口已重置`);
+      card.append(el("div", "meta", bits.join(" · ")));
+    }
+    if (item.period_start && item.period_end) {
+      card.append(el("div", "meta", `${item.period_start.slice(0, 10)} → ${item.period_end.slice(0, 10)}`));
+    }
+    windows.forEach((w) => card.append(quotaMeter(w)));
+    host.append(card);
+  });
+  Object.entries(plans).forEach(([provider, plan]) => {
+    if (!plan || plan.monthly_tokens == null) return;
+    const used = plan.used_tokens_month || 0;
+    const card = cardShell(provider, plan.label || provider, null, "quota");
+    card.append(el("div", "value", `${fmtCompact(Math.max(0, plan.monthly_tokens - used))} / ${fmtCompact(plan.monthly_tokens)}`));
+    card.append(el("div", "meta", "本月 token 剩余"));
+    card.append(quotaMeter({ label: "本月", used, limit: plan.monthly_tokens }));
+    host.append(card);
+  });
+}
+
+const CLIENT_LABELS = {
+  dsh: "DSH · DeepSeek Harness",
+  commandcode: "CommandCode CLI",
+  orca_desktop: "Orca Desktop",
+  hermes: "Hermes",
+  astrbot: "AstrBot",
+  kimi: "Kimi Code",
+  codex: "Codex CLI",
+  opencode: "OpenCode",
+  curl: "curl",
+  strata: "Strata (4090)",
+  fireworks: "Fireworks",
+};
+const CLIENT_COLORS = {
+  dsh: "#5b9dff",
+  orca_desktop: "#9b6bff",
+  hermes: "#42c0c7",
+  astrbot: "#e05d7a",
+  curl: "#7d8798",
+};
+const clientColor = (key) => CLIENT_COLORS[key] || COLORS[key] || COLORS.unknown;
+const clientLabel = (key) => CLIENT_LABELS[key] || key || "未知来源";
+
+function renderClients(rows) {
+  const host = $("clientTable");
+  host.textContent = "";
+  const items = (rows || []).filter((row) => row.tokens && row.tokens.total > 0);
+  if (!items.length) {
+    host.append(el("div", "empty", "该区间暂无客户端用量"));
+    return;
+  }
+  items.sort((a, b) => b.tokens.total - a.tokens.total);
+  const total = items.reduce((sum, row) => sum + row.tokens.total, 0);
+  const table = el("table");
+  const head = el("tr");
+  ["客户端", "调用", "输入", "输出", "缓存读", "成本", "占比"].forEach((name, index) => {
+    head.append(el("th", index > 0 ? "num" : "", name));
+  });
+  table.append(head);
+  items.forEach((item) => {
+    const tr = el("tr");
+    const name = el("td");
+    const dot = el("span", "dot");
+    dot.style.background = clientColor(item.bucket);
+    name.append(dot, document.createTextNode(clientLabel(item.bucket)));
+    tr.append(name);
+    tr.append(el("td", "num", fmtCalls(item)));
+    tr.append(el("td", "num", fmtInt(item.tokens.input)));
+    tr.append(el("td", "num", fmtInt(item.tokens.output)));
+    tr.append(el("td", "num", fmtInt(item.tokens.cache_read)));
+    tr.append(el("td", "num", fmtMoney(item.cost)));
+    const share = total ? (item.tokens.total / total) * 100 : 0;
+    const cell = el("td", "num");
+    const wrap = el("div", "share");
+    const bar = el("div", "bar");
+    const fill = el("i");
+    fill.style.width = `${Math.min(100, share).toFixed(1)}%`;
+    fill.style.background = clientColor(item.bucket);
+    bar.append(fill);
+    wrap.append(bar, el("span", "", `${share.toFixed(1)}%`));
+    cell.append(wrap);
+    tr.append(cell);
+    table.append(tr);
+  });
+  host.append(table);
+}
+
+function renderSources(data) {
+  const host = $("sources");
+  host.textContent = "";
+  const providers = data.providers || [];
+  if (!providers.length) {
+    host.append(el("div", "empty", "暂无采集状态"));
+    return;
+  }
+  const table = el("table");
+  const head = el("tr");
+  ["供应商", "覆盖", "来源", "状态", "最近运行"].forEach((name) => head.append(el("th", "", name)));
+  table.append(head);
+  providers.forEach((provider) => {
+    const tr = el("tr");
+    tr.append(el("td", "", provider.label));
+    tr.append(el("td", "", provider.coverage === "full" ? "完整" : "仅用量"));
+    tr.append(el("td", "", (provider.sources || []).map((s) => s.adapter).join(", ") || "—"));
+    const stateCell = el("td");
+    (provider.sources || []).forEach((source) => {
+      stateCell.append(el("span", "pill " + (source.status === "ok" ? "ok" : "err"), `${source.adapter}: ${source.status}`));
+      stateCell.append(document.createTextNode(" "));
+    });
+    tr.append(stateCell);
+    const last = (provider.sources || []).reduce((acc, s) => Math.max(acc, s.last_run_ms || 0), 0);
+    tr.append(el("td", "", fmtTime(last)));
+    table.append(tr);
+  });
+  host.append(table);
+}
+
+function renderHealth(health) {
+  $("lastRun").textContent = fmtTime(health.last_run_ms);
+  $("eventCount").textContent = `${fmtInt(health.events)} 条事件`;
+}
+
+function renderGateway(data) {
+  const host = $("gateway");
+  host.textContent = "";
+  if (!data || data.available === false) {
+    const why = (data && data.error) || "网关未运行";
+    host.append(el("div", "empty", `未连上 magpie 网关（${why}）。这不影响其它面板。`));
+    return;
+  }
+  const calls = Number(data.calls || 0);
+  const errors = Number(data.errors || 0);
+  const failRate = calls ? (errors / calls) * 100 : 0;
+  const grid = el("div", "balance-grid");
+
+  const stat = (label, value, sub) => {
+    const card = el("div", "balance-card");
+    const head = el("div", "head");
+    head.append(el("strong", "", label));
+    card.append(head);
+    card.append(el("div", "value", value));
+    if (sub) card.append(el("div", "meta", sub));
+    return card;
+  };
+
+  grid.append(stat(`${data.period || ""} 调用`, fmtInt(calls), `失败 ${fmtInt(errors)} 次 · ${failRate.toFixed(1)}%`));
+  grid.append(stat("Token", fmtCompact((data.input || 0) + (data.output || 0) + (data.cache_read || 0)), `输入 ${fmtCompact(data.input)} · 输出 ${fmtCompact(data.output)}`));
+  if (data.timed) {
+    const ttft = (data.ttft_ms || 0) / data.timed;
+    const decode = data.decode_n ? (data.decode_ms || 0) / data.decode_n : 0;
+    grid.append(stat("平均 TTFT", `${Math.round(ttft)} ms`, `解码 ${Math.round(decode)} ms/次`));
+  }
+  if (data.unpriced) {
+    grid.append(stat("未定价调用", fmtInt(data.unpriced), "成本记 unknown，按 pricing.yaml 兜底"));
+  }
+  host.append(grid);
+
+  const agents = (data.agents || []).filter((a) => a.calls);
+  if (agents.length) {
+    const table = el("table");
+    const head = el("tr");
+    ["Agent", "调用", "Token", "失败", "平均 TTFT"].forEach((name) => head.append(el("th", "", name)));
+    table.append(head);
+    agents
+      .slice()
+      .sort((a, b) => (b.calls || 0) - (a.calls || 0))
+      .forEach((agent) => {
+        const tr = el("tr");
+        tr.append(el("td", "", agent.name || agent.id));
+        tr.append(el("td", "", fmtInt(agent.calls)));
+        tr.append(el("td", "", fmtCompact((agent.input || 0) + (agent.output || 0) + (agent.cache_read || 0))));
+        tr.append(el("td", "", fmtInt(agent.errors)));
+        const ttft = agent.timed ? Math.round((agent.ttft_ms || 0) / agent.timed) : null;
+        tr.append(el("td", "", ttft == null ? "—" : `${ttft} ms`));
+        table.append(tr);
+      });
+    host.append(table);
+  }
+}
+
+async function load() {
+  const conn = $("conn");
+  conn.textContent = "连接中…";
+  conn.className = "pill";
+  try {
+    const params = new URLSearchParams(rangeParams());
+    const [summary, usage, clients, balances, providers, health, gateway] = await Promise.all([
+      api(`/v1/summary?${params}`),
+      api(`/v1/usage?${params}&group_by=${state.chartMode === "client" ? "client" : "day"}`),
+      api(`/v1/usage?${params}&group_by=agent`),
+      api("/v1/balances"),
+      api("/v1/providers"),
+      api("/healthz"),
+      api("/v1/gateway?period=7d").catch((err) => ({ available: false, error: err.message })),
+    ]);
+    renderCards(summary);
+    renderChart(usage.rows || []);
+    renderProviders(summary);
+    renderClients(clients.rows || []);
+    renderBalances(balances);
+    renderGateway(gateway);
+    renderSources(providers);
+    renderHealth(health);
+    conn.textContent = "已连接";
+    conn.className = "pill ok";
+  } catch (err) {
+    if (err.message !== "unauthorized") {
+      conn.textContent = "连接失败";
+      conn.className = "pill err";
+      console.error(err);
+    }
+  }
+}
+
+function openTokenDialog() {
+  const dialog = $("tokenDialog");
+  $("tokenInput").value = state.token;
+  if (dialog.open) return;
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+}
+
+$("tokenBtn").addEventListener("click", openTokenDialog);
+$("tokenCancel").addEventListener("click", () => $("tokenDialog").close());
+$("tokenSave").addEventListener("click", () => {
+  state.token = $("tokenInput").value.trim();
+  localStorage.setItem("usageHubToken", state.token);
+  $("tokenDialog").close();
+  load();
+});
+$("ranges").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-days]");
+  if (!button) return;
+  state.days = button.dataset.days;
+  [...$("ranges").children].forEach((child) => child.classList.toggle("on", child === button));
+  load();
+});
+$("chartMode").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-mode]");
+  if (!button || button.classList.contains("on")) return;
+  state.chartMode = button.dataset.mode;
+  [...$("chartMode").children].forEach((child) => child.classList.toggle("on", child === button));
+  load();
+});
+
+load();
+state.timer = setInterval(load, 60000);
+</script>
+</body>
+</html>
