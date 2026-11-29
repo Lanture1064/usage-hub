@@ -125,7 +125,7 @@ All `/v1/*` routes require `Authorization: Bearer $USAGE_API_TOKEN`.
 | GET | `/v1/providers` | Per-provider coverage and per-source status |
 | GET | `/v1/summary?from=&to=` | Totals plus today/month and per-provider breakdown |
 | GET | `/v1/usage?from=&to=&group_by=day\|provider\|model\|gateway\|agent` | Time series / grouped usage |
-| GET | `/v1/gateway?period=today\|7d\|30d\|all` | Read-only proxy of magpie's gateway accounting (latency, failures, per-agent) |
+| GET | `/v1/gateway?period=today\|7d\|30d\|all` | Read-only proxy of magpie's gateway accounting (latency, failures, per-agent), plus `magpie_accounts`: the accounts magpie holds and their reset credits, read from the newest local snapshot |
 | GET | `/v1/balances` | Latest balances, quota windows and current-period spend |
 | GET | `/v1/events?limit=&offset=` | Recent raw events for debugging |
 | POST | `/v1/ingest` | Force an immediate scan |
@@ -168,6 +168,14 @@ curl -s -H "Authorization: Bearer $USAGE_API_TOKEN" \
   `/v1/magpie/usage` is proxied read-only at `GET /v1/gateway` for latency,
   failure rate and model swaps; a dead gateway reports `available: false`
   instead of breaking other panels.
+- **gateway accounts**: `magpie accounts` also reports which accounts the
+  gateway holds and, for Codex, the rate-limit resets it can still spend
+  (each with an expiry). Those live in the 「magpie 网关」 panel next to the
+  gateway health, as `magpie_accounts` on `GET /v1/gateway` (served from the
+  local snapshot, so they survive a dead gateway). They are deliberately *not*
+  a card under 「余额与额度」: their usage windows repeat the Codex and
+  CommandCode cards with the same numbers as percentages, and a reset credit
+  expiring is a gateway fact rather than a usage measurement.
 - **magpie de-duplication**: all native and gateway records are retained. A
   shared response ID links the two records of the same request. Older logs
   without shared IDs require the same agent, model basename and token counts,

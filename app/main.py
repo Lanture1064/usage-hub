@@ -512,6 +512,31 @@ GATEWAY_URL = os.environ.get("MAGPIE_GATEWAY_URL", "http://127.0.0.1:3425")
 GATEWAY_PERIODS = {"today", "7d", "30d", "all"}
 
 
+def _magpie_accounts() -> dict[str, Any]:
+    """The accounts magpie knows, from the newest magpie-quota snapshot.
+
+    Read from the hub's own database instead of the gateway, so the account
+    list and reset-credit expiry stay visible while magpie itself is down.
+    """
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT ts_ms, raw_json FROM balance_snapshots "
+            "WHERE provider = 'magpie' AND kind = 'quota' "
+            "ORDER BY ts_ms DESC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        return {}
+    try:
+        raw = json.loads(row["raw_json"] or "{}")
+    except json.JSONDecodeError:
+        return {}
+    accounts = raw.get("accounts") or []
+    resets = raw.get("reset_credits") or []
+    if not accounts and not resets:
+        return {}
+    return {"as_of_ms": row["ts_ms"], "accounts": accounts, "reset_credits": resets}
+
+
 @app.get("/v1/gateway")
 async def gateway(period: str = Query(default="7d")):
     """Live view of magpie's own gateway accounting.
@@ -522,14 +547,20 @@ async def gateway(period: str = Query(default="7d")):
     """
     if period not in GATEWAY_PERIODS:
         raise HTTPException(status_code=400, detail=f"period must be one of {sorted(GATEWAY_PERIODS)}")
+    accounts = _magpie_accounts()
     try:
         async with httpx.AsyncClient(base_url=GATEWAY_URL, timeout=5) as client:
             response = await client.get("/v1/magpie/usage", params={"period": period})
             response.raise_for_status()
             payload = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        return {"available": False, "period": period, "error": f"{type(exc).__name__}: {exc}"}
-    return {"available": True, "period": period, **payload}
+        return {
+            "available": False,
+            "period": period,
+            "error": f"{type(exc).__name__}: {exc}",
+            "magpie_accounts": accounts,
+        }
+    return {"available": True, "period": period, **payload, "magpie_accounts": accounts}
 
 
 def run() -> None:

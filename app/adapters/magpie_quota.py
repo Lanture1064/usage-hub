@@ -50,12 +50,13 @@ def _run(binary: str, args: list[str]) -> Any:
 
 
 def _reset_credits(accounts: Any) -> list[dict[str, Any]]:
+    """Codex's rate-limit resets: each expires, and one spends it for a fresh window."""
     credits: list[dict[str, Any]] = []
     for account in accounts or []:
         if not isinstance(account, dict):
             continue
         resets = account.get("resets") or {}
-        provider = account.get("provider")
+        provider = map_provider(account.get("agent"))
         for item in resets.get("each") or []:
             if not isinstance(item, dict):
                 continue
@@ -67,30 +68,6 @@ def _reset_credits(accounts: Any) -> list[dict[str, Any]]:
                 }
             )
     return credits
-
-
-def _windows(accounts: Any) -> list[dict[str, Any]]:
-    windows: list[dict[str, Any]] = []
-    for account in accounts or []:
-        if not isinstance(account, dict):
-            continue
-        for window in account.get("windows") or []:
-            if not isinstance(window, dict):
-                continue
-            windows.append(
-                {
-                    "provider": account.get("provider"),
-                    "plan": account.get("plan"),
-                    "user": account.get("user"),
-                    "label": _window_label(window.get("name")),
-                    "used": window.get("used"),
-                    "remaining": window.get("remaining"),
-                    "display": window.get("display"),
-                    "reset_at_ms": parse_iso_ms(window.get("resetsAt")),
-                    "read_at_ms": parse_iso_ms(account.get("readAt")),
-                }
-            )
-    return windows
 
 
 def history_lines(payload: Any) -> list[dict[str, Any]]:
@@ -166,6 +143,37 @@ def _window_entry(item: dict[str, Any]) -> dict[str, Any]:
     if unit:
         entry["unit"] = unit
     return entry
+
+
+def accounts_summary(accounts: Any) -> list[dict[str, Any]]:
+    """One entry per magpie account, each with its own windows and reset credits.
+
+    The dashboard lists accounts and reset credits apart from the usage cards:
+    two accounts' five-hour windows are not the same measurement, so flattening
+    them into one window list made identical-looking rows that belonged to
+    different accounts.
+    """
+    summary: list[dict[str, Any]] = []
+    for account in accounts or []:
+        if not isinstance(account, dict):
+            continue
+        summary.append(
+            {
+                "agent": account.get("agent"),
+                "provider": map_provider(account.get("agent")),
+                "user": account.get("user"),
+                "plan": account.get("plan"),
+                "active": account.get("active"),
+                "on": account.get("on"),
+                "read_at_ms": parse_iso_ms(account.get("readAt")),
+                "windows": [
+                    _window_entry(window)
+                    for window in account.get("windows") or []
+                    if isinstance(window, dict)
+                ],
+            }
+        )
+    return summary
 
 
 def provider_snapshots(quota: Any, now_ms: int) -> list[BalanceSnapshot]:
@@ -256,33 +264,45 @@ class MagpieQuotaAdapter:
             accounts = settle(accounts_f, [])
             quota = settle(quota_f, [])
             history = settle(history_f, [])
-        now_ms = int(time.time() * 1000)
-        resets = _reset_credits(accounts)
-        raw = {
-            "gateway_note": "网关侧补充；额度权威值以各官方接口为准",
-            "accounts": accounts,
-            "windows": _windows(accounts),
-            "reset_credits": resets,
-            "history": history_lines(history),
-            "quota": quota,
-        }
-        next_reset = min(
-            (item["until_ms"] for item in resets if item["until_ms"]), default=None
-        )
-        note = "magpie 网关 · 账户与重置额度"
-        if next_reset:
-            note += f" · 下次重置 {datetime.fromtimestamp(next_reset / 1000).strftime('%m-%d %H:%M')}"
-        return [
-            BalanceSnapshot(
-                provider="magpie",
-                ts_ms=now_ms,
-                currency=None,
-                total=None,
-                granted=None,
-                topped_up=None,
-                raw_json=json.dumps(raw, ensure_ascii=False),
-                kind="quota",
-                note=note,
-            ),
-            *provider_snapshots(quota, now_ms),
-        ]
+        return build_snapshots(accounts, quota, history, int(time.time() * 1000))
+
+
+def build_snapshots(
+    accounts: Any, quota: Any, history: Any, now_ms: int
+) -> list[BalanceSnapshot]:
+    """The gateway's own account snapshot plus one per provider only magpie reads.
+
+    The gateway snapshot keeps the account list and reset credits intact, with
+    no flattened window list: the dashboard shows those accounts beside the
+    gateway's health, while each provider keeps a card of its own.
+    """
+    resets = _reset_credits(accounts)
+    summary = accounts_summary(accounts)
+    raw = {
+        "gateway_note": "网关侧补充；额度权威值以各官方接口为准",
+        "accounts": summary,
+        "reset_credits": resets,
+        "history": history_lines(history),
+        "quota": quota,
+    }
+    note = f"magpie 网关 · {len(summary)} 个账号 · {len(resets)} 张重置券"
+    next_reset = min(
+        (item["until_ms"] for item in resets if item["until_ms"]), default=None
+    )
+    if next_reset:
+        soonest = datetime.fromtimestamp(next_reset / 1000).strftime("%m-%d %H:%M")
+        note += f" · 最早 {soonest} 过期"
+    return [
+        BalanceSnapshot(
+            provider="magpie",
+            ts_ms=now_ms,
+            currency=None,
+            total=None,
+            granted=None,
+            topped_up=None,
+            raw_json=json.dumps(raw, ensure_ascii=False),
+            kind="quota",
+            note=note,
+        ),
+        *provider_snapshots(quota, now_ms),
+    ]

@@ -82,6 +82,13 @@
   .pill { font-size: 11px; padding: 2px 7px; border-radius: 20px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
   .pill.ok { color: var(--good); }
   .pill.err { color: var(--bad); }
+  .gateway-accounts { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .gateway-accounts h3 { font-size: 13px; font-weight: 600; margin: 0 0 4px; color: var(--text); }
+  .gateway-accounts .meta { color: var(--muted); font-size: 12px; margin-top: 5px; }
+  .gacc { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .gacc:last-of-type { border-bottom: 0; padding-bottom: 2px; }
+  .gacc-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+  .gacc-head strong { font-weight: 600; }
   .balance-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
   .balance-grid .quota { order: -1; }
   .balance-grid > .empty { grid-column: 1 / -1; }
@@ -575,6 +582,8 @@ function renderBalances(data) {
     host.append(card);
   });
   quotas.forEach((item) => {
+    // 账号与重置券归网关面板；用量窗口由各 provider 自己的卡呈现。
+    if (item.provider === "magpie") return;
     const card = cardShell(item.provider, item.label, item.plan_label, "quota");
     const windows = item.windows && item.windows.length
       ? item.windows
@@ -735,8 +744,53 @@ function renderGateway(data) {
   if (!data || data.available === false) {
     const why = (data && data.error) || "网关未运行";
     host.append(el("div", "empty", `未连上 magpie 网关（${why}）。这不影响其它面板。`));
-    return;
+  } else {
+    renderGatewayStats(host, data);
   }
+  renderGatewayAccounts(host, data && data.magpie_accounts);
+}
+
+const fmtPct = (value) => `${String(Number(value).toFixed(1)).replace(/\.0$/, "")}%`;
+
+function renderGatewayAccounts(host, block) {
+  const accounts = (block && block.accounts) || [];
+  const resets = (block && block.reset_credits) || [];
+  if (!accounts.length && !resets.length) return;
+  const box = el("div", "gateway-accounts");
+  box.append(el("h3", "", "账户与重置券"));
+  box.append(
+    el("div", "meta", `网关快照 ${fmtTime(block.as_of_ms)} · 窗口百分比来自 magpie accounts；额度权威值以各官方接口为准`)
+  );
+  accounts.forEach((account) => {
+    const row = el("div", "gacc");
+    const head = el("div", "gacc-head");
+    const dot = el("span", "dot");
+    dot.style.background = color(account.provider || account.agent);
+    head.append(dot, el("strong", "", account.user || account.agent || "—"));
+    if (account.plan) head.append(el("span", "pill", account.plan));
+    head.append(el("span", "pill " + (account.on === false ? "err" : "ok"), account.on === false ? "已停用" : "在用"));
+    row.append(head);
+    const windows = (account.windows || []).map((w) => {
+      const extras = [];
+      if (w.display) extras.push(w.display);
+      if (w.reset_at_ms) extras.push(`${fmtTime(w.reset_at_ms)} 重置`);
+      const pct = w.used_pct == null ? "" : ` ${fmtPct(w.used_pct)}`;
+      return `${w.label}${pct}${extras.length ? `（${extras.join(" · ")}）` : ""}`;
+    });
+    if (windows.length) row.append(el("div", "meta", windows.join(" · ")));
+    const mine = resets.filter((r) => r.provider === (account.provider || account.agent));
+    if (mine.length) {
+      const earliest = Math.min(...mine.map((r) => r.until_ms || Infinity));
+      const until = earliest === Infinity ? "" : ` · 最早 ${fmtTime(earliest)} 过期`;
+      row.append(el("div", "meta", `${mine.length} 张限流重置券${until}`));
+    }
+    box.append(row);
+  });
+  box.append(el("div", "meta", "重置券用掉一张，该账号的 5 小时/周窗口立刻重新计时；到期作废，magpie 可配置在到期前自动用掉。"));
+  host.append(box);
+}
+
+function renderGatewayStats(host, data) {
   const calls = Number(data.calls || 0);
   const errors = Number(data.errors || 0);
   const failRate = calls ? (errors / calls) * 100 : 0;
