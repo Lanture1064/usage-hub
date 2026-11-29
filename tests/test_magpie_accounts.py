@@ -44,7 +44,7 @@ ACCOUNTS = [
     },
     {
         "agent": "commandcode-plan",
-        "user": "Lanture1064",
+        "user": "goat-account",
         "plan": "GOAT",
         "active": True,
         "on": True,
@@ -69,7 +69,7 @@ def test_each_account_keeps_its_own_windows() -> None:
     assert "windows" not in raw
     assert [account["user"] for account in raw["accounts"]] == [
         "someone@example.com",
-        "Lanture1064",
+        "goat-account",
     ]
     codex, goat = raw["accounts"]
     assert [window["label"] for window in codex["windows"]] == ["5 小时", "本周"]

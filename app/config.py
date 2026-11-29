@@ -46,11 +46,11 @@ DSH_CREDENTIALS = _path("DSH_CREDENTIALS", HOME / ".dsh/.credentials.yaml")
 DSH_REMOTE_LEDGER_SSH = os.environ.get("DSH_REMOTE_LEDGER_SSH", "")
 DSH_REMOTE_LEDGER_PATH = os.environ.get("DSH_REMOTE_LEDGER_PATH", "")
 STRATA_API_KEY = os.environ.get("STRATA_API_KEY", "")
+# Comma-separated metrics endpoints of your own inference hosts; empty means the
+# Strata collector stays idle. Set STRATA_METRICS_URLS in .env to enable it.
 STRATA_METRICS_URLS = [
     url.strip()
-    for url in os.environ.get(
-        "STRATA_METRICS_URLS", "http://127.0.0.1:8081/metrics"
-    ).split(",")
+    for url in os.environ.get("STRATA_METRICS_URLS", "").split(",")
     if url.strip()
 ]
 ASTRBOT_DB = _path("ASTRBOT_DB", HOME / ".astrbot/data/data_v4.db")

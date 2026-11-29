@@ -8,18 +8,18 @@
   <array>
     <string>/bin/zsh</string>
     <string>-lc</string>
-    <string>cd /path/to/usage-hub &amp;&amp; set -a &amp;&amp; source .env &amp;&amp; exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8787</string>
+    <string>cd __REPO_DIR__ &amp;&amp; set -a &amp;&amp; source .env &amp;&amp; exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8787</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>/path/to/usage-hub</string>
+  <string>__REPO_DIR__</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/Users/you/Library/Logs/usage-hub/stdout.log</string>
+  <string>__LOG_DIR__/stdout.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/you/Library/Logs/usage-hub/stderr.log</string>
+  <string>__LOG_DIR__/stderr.log</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

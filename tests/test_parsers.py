@@ -641,7 +641,7 @@ def _magpie_line(**overrides: object) -> dict:
         "t": "2026-11-11T22:52:53.915663+08:00",
         "agent": "dsh",
         "provider": "commandcode-plan",
-        "providerAccount": "Lanture1064",
+        "providerAccount": "goat-account",
         "model": "deepseek/deepseek-v4.1-flash-ultrafast",
         "served": "deepseek/deepseek-v4.1-flash-ultrafast",
         "in": 150,

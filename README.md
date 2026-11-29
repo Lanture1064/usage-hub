@@ -1,8 +1,8 @@
 # usage-hub
 
 Aggregates LLM usage from local client logs plus provider balance APIs, exposes a
-JSON API and a single-page dashboard. Runs on the the host and is only reachable
-over Tailscale.
+JSON API and a single-page dashboard. It is meant to run on one machine and be
+reached over a private network (a tailnet or VPN) behind a bearer token.
 
 ## Data sources
 
@@ -227,20 +227,15 @@ curl -s -H "Authorization: Bearer $USAGE_API_TOKEN" \
 - `config/plans.yaml`: subscription labels and an optional `monthly_tokens`
   budget; when set, the dashboard shows a progress bar.
 
-## Deployment on the the host
+## Deployment
 
-The service listens on the the host's Tailscale address, not on the public
-interface. With this tailnet's current tailscaled (1.102.4) the HTTPS Serve
-feature returns `501 Not Implemented` and MagicDNS is not enabled, so the
-reachable URL is the tailnet IP:
+The service is meant to sit behind a private network (a tailnet or VPN) rather
+than on the public interface: bind it to an address only that network reaches,
+and keep every `/v1/*` route behind the bearer token.
 
-```
-http://127.0.0.1:8787/
-```
-
-Traffic still runs inside WireGuard, and every `/v1/*` route requires the bearer
-token. If the Mac's tailnet IP changes, update the `--host` argument in
-`~/Library/LaunchAgents/local.usage-hub.plist` and reload the job.
+`deploy/local.usage-hub.plist` is a LaunchAgent template. Replace the
+`__REPO_DIR__` and `__LOG_DIR__` placeholders and, if other devices should
+reach it, the `--host` argument (the template binds `127.0.0.1`):
 
 ```bash
 mkdir -p ~/Library/Logs/usage-hub
@@ -250,8 +245,8 @@ launchctl list | grep usage-hub
 curl http://127.0.0.1:8787/healthz
 ```
 
-If tailscaled is upgraded and MagicDNS/HTTPS Serve works later, switch the bind
-address back to `127.0.0.1` and run:
+Where Tailscale serves HTTPS (MagicDNS plus `tailscale serve`), keep the
+loopback bind and expose it through the proxy:
 
 ```bash
 tailscale serve --bg --https=443 http://127.0.0.1:8787
@@ -300,8 +295,8 @@ Mirrored to two hosts, both tracking `main`:
 
 | Remote | URL | Notes |
 |---|---|---|
-| Forgejo | `ssh://git@<forgejo-host>:222/example/usage-hub.git` | self-hosted, reachable over Tailscale only |
-| GitHub | `https://github.com/Lanture1064/usage-hub` | private mirror |
+| Forgejo | `ssh://git@<forgejo-host>:222/<user>/usage-hub.git` | self-hosted, reachable over a private network only |
+| GitHub | `https://github.com/Lanture1064/usage-hub` | public mirror |
 
 `origin` is the Forgejo repo and carries **both** push URLs, so a single push
 updates both hosts:
@@ -322,7 +317,7 @@ Two workflows run the same suite:
 | Workflow | Host | Runner |
 |---|---|---|
 | `.github/workflows/ci.yml` | GitHub | GitHub-hosted `ubuntu-latest`, Python 3.12 |
-| `.forgejo/workflows/ci.yml` | Forgejo | self-hosted `ubuntu-latest` label on the self-hosted box (WSL2 + Docker) |
+| `.forgejo/workflows/ci.yml` | Forgejo | self-hosted `ubuntu-latest` label (WSL2 + Docker) |
 
 Both install `requirements.txt` into a fresh virtualenv and run `pytest -q`.
 The Forgejo job skips `setup-python`, since that runner image only carries the
