@@ -4,6 +4,10 @@ Aggregates LLM usage from local client logs plus provider balance APIs, exposes 
 JSON API and a single-page dashboard. It is meant to run on one machine and be
 reached over a private network (a tailnet or VPN) behind a bearer token.
 
+New here? [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) walks through the ingest
+pipeline, the request-level gateway reconciliation and what each number in the
+dashboard means.
+
 ## Data sources
 
 | Source | Adapter | What it reads |
