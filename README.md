@@ -25,6 +25,7 @@ dashboard means.
 | CommandCode quota | `commandcode-quota` | `GET https://api.commandcode.ai/alpha/billing/credits` + subscriptions + usage summary |
 | Kimi quota | `kimi-quota` | `GET https://api.kimi.com/coding/v1/usages` (requires `User-Agent: KimiCLI/1.6`) |
 | Zhipu quota | `zhipu-quota` | `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit` |
+| Antigravity | `antigravity` | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` (per-step usage) |
 | Antigravity quota | `antigravity-quota` | `agy usage --json` — per-model-group weekly and 5-hour AI Pro windows |
 | Fireworks billing (reconciliation only) | `fireworks` | `GET https://api.fireworks.ai/v1/accounts/{id}/billingUsage` |
 | Fireworks spend | `fireworks-spend` | Same billing API, current billing period total |
@@ -77,17 +78,17 @@ Coverage is deliberately explicit:
   returns used percentages for the 5-hour and weekly token windows plus the
   monthly MCP quota, and only supports personal plans. This is an official
   plugin endpoint but not a documented public API.
-- **Antigravity**: Google AI Pro quota, as used by both the Antigravity IDE and
-  its `agy` CLI. There is no quota HTTP API to call — the language server holds
-  the OAuth token and answers `agy usage --json` — so the adapter runs the CLI
-  and reads the remaining fraction of every model group's weekly and 5-hour
-  window (Gemini, plus Claude/GPT when the plan includes them). Quota is spent
-  by token cost rather than by request count, so the card is percentages only;
-  per-call tokens are not collected, because the CLI keeps conversations in
-  protobuf blobs with no readable usage record. The call boots a language
-  server (~10 s), so it rides the 15-minute balance cycle rather than the
-  60-second scan. Set `ANTIGRAVITY_CLI` if `agy` lives outside PATH and
-  `/opt/homebrew/bin`.
+- **Antigravity**: per-step token usage is read from local transcript logs under
+  `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`
+  (`ANTIGRAVITY_BRAIN` overrides the directory; `input_tokens` is uncached input
+  only, `output_tokens` includes thinking tokens, and subagents emit their own
+  conversation transcripts without double-counting). Google AI Pro quota windows
+  come from `agy usage --json` — there is no quota HTTP API because the language
+  server holds the OAuth token — reading the remaining fraction of every model
+  group's weekly and 5-hour window (Gemini, plus Claude/GPT when the plan
+  includes them). That call boots a language server (~10 s), so it rides the
+  15-minute balance cycle rather than the 60-second scan. Set `ANTIGRAVITY_CLI`
+  if `agy` lives outside PATH and `/opt/homebrew/bin`.
 - **Kimi / Zhipu local usage**: token counts still come from the local CLI
   logs; the quota endpoints only report subscription windows.
 - Zhipu usage now covers OpenCode local logs; other clients

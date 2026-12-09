@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+from app.adapters.antigravity import AntigravityAdapter
 from app.adapters.antigravity_quota import (
     build_snapshot,
     parse_usage,
@@ -155,3 +157,130 @@ def test_build_snapshot_carries_plan_label_and_windows() -> None:
 def test_build_snapshot_rejects_an_empty_payload() -> None:
     with pytest.raises(RuntimeError):
         build_snapshot({"status": "SUCCESS", "command": {"data": {"groups": []}}}, NOW_MS)
+
+
+def _write_transcript(root: Path, conv_id: str, rows: list[dict | str]) -> Path:
+    logs_dir = root / conv_id / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    path = logs_dir / "transcript.jsonl"
+    lines = [row if isinstance(row, str) else json.dumps(row) for row in rows]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_antigravity_adapter_discovers_only_compact_transcripts(tmp_path: Path) -> None:
+    conv_a = "50d90342-39e0-4fc2-a3db-971b414da992"
+    transcript = _write_transcript(tmp_path, conv_a, [])
+    (transcript.parent / "transcript_full.jsonl").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "empty-conv" / "scratch").mkdir(parents=True)
+
+    adapter = AntigravityAdapter(root=tmp_path)
+    assert list(adapter.files()) == [transcript]
+
+
+def test_antigravity_adapter_parses_planner_and_checkpoint_steps(tmp_path: Path) -> None:
+    conv_id = "beeba919-bd7c-411d-ab09-156571ab7b70"
+    path = _write_transcript(
+        tmp_path,
+        conv_id,
+        [
+            {
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-12-09T04:43:40Z",
+                "content": "hello",
+            },
+            {
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-12-09T04:43:44Z",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 7753,
+                "cache_read_tokens": 11029,
+                "output_tokens": 369,
+            },
+            {
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "RUNNING",
+                "created_at": "2026-12-09T04:43:50Z",
+                "content": "tool output",
+            },
+            {
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "RUNNING",
+                "created_at": "2026-12-09T04:43:55Z",
+                "model": "gemini-4-neon-high",
+                "input_tokens": 100,
+                "cache_read_tokens": 200,
+                "output_tokens": 50,
+            },
+            "not valid json",
+            {
+                "step_index": 4,
+                "source": "SYSTEM",
+                "type": "CHECKPOINT",
+                "status": "DONE",
+                "created_at": "2026-12-09T04:44:10Z",
+                "input_tokens": 8343,
+                "cache_read_tokens": 500658,
+                "output_tokens": 6815,
+                "content": "# Resuming from a compaction",
+            },
+        ],
+    )
+
+    events = list(AntigravityAdapter(root=tmp_path).parse_file(path))
+    assert len(events) == 2
+
+    planner, checkpoint = events
+    assert planner.adapter == "antigravity"
+    assert planner.provider == "antigravity"
+    assert planner.model == "gemini-4-neon-high"
+    # input_tokens is already uncached; cache_read must not be subtracted from it.
+    assert planner.input_tokens == 7753
+    assert planner.cache_read == 11029
+    assert planner.output_tokens == 369
+    assert planner.cost is None
+    assert planner.cost_mode == "included"
+    assert planner.session_id == conv_id
+    assert planner.calls == 1
+
+    # Compaction checkpoints omit `model` and inherit the session's last model.
+    assert checkpoint.model == "gemini-4-neon-high"
+    assert checkpoint.input_tokens == 8343
+    assert checkpoint.cache_read == 500658
+    assert checkpoint.output_tokens == 6815
+    assert checkpoint.event_id != planner.event_id
+
+
+def test_antigravity_adapter_event_id_is_stable_across_rewrites(tmp_path: Path) -> None:
+    conv_id = "2061298d-a851-4ea1-b870-4f3067254897"
+    row = {
+        "step_index": 6,
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "created_at": "2026-12-09T03:46:29Z",
+        "model": "gemini-4-hydrogen-tiered-high",
+        "input_tokens": 3613,
+        "cache_read_tokens": 4566,
+        "output_tokens": 482,
+        "thinking": "first version",
+    }
+    path = _write_transcript(tmp_path, conv_id, [row])
+    adapter = AntigravityAdapter(root=tmp_path)
+    first_id = list(adapter.parse_file(path))[0].event_id
+
+    row["thinking"] = "truncated differently"
+    _write_transcript(tmp_path, conv_id, [row])
+    second_id = list(adapter.parse_file(path))[0].event_id
+
+    assert first_id == second_id

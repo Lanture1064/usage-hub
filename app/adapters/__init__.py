@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 
+from .antigravity import AntigravityAdapter
 from .antigravity_quota import AntigravityQuotaAdapter
 from .astrbot import AstrBotAdapter
 from .codex import CodexAdapter
@@ -33,6 +34,7 @@ def log_adapters():
         KimiAdapter(),
         OpenCodeAdapter(),
         CodexAdapter(),
+        AntigravityAdapter(),
         dsh,
         DshRemoteLedgerAdapter(),
         AstrBotAdapter(),
