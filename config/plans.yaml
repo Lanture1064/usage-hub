@@ -14,3 +14,6 @@ plans:
   codex:
     label: OpenAI Codex
     monthly_tokens: null
+  antigravity:
+    label: Google AI Pro
+    monthly_tokens: null

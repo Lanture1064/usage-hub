@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 
+from .antigravity_quota import AntigravityQuotaAdapter
 from .astrbot import AstrBotAdapter
 from .codex import CodexAdapter
 from .codex_quota import CodexQuotaAdapter
@@ -50,6 +51,7 @@ def balance_adapters():
         ZhipuQuotaAdapter(),
         KimiQuotaAdapter(),
         CodexQuotaAdapter(),
+        AntigravityQuotaAdapter(),
         FireworksSpendAdapter(),
         DigitalOceanBalanceAdapter(),
         MagpieQuotaAdapter(),

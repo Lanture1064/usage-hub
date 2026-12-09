@@ -268,6 +268,7 @@ async def providers():
             "kimi": ["kimi", "kimi-quota", "opencode"],
             "zhipu": ["zhipu-quota", "opencode"],
             "codex": ["codex", "codex-quota"],
+            "antigravity": ["antigravity-quota"],
             "fireworks": ["fireworks", "fireworks-spend"],
             "strata": ["strata"],
             "digitalocean": ["digitalocean-balance"],

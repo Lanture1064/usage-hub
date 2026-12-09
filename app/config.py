@@ -55,6 +55,10 @@ STRATA_METRICS_URLS = [
 ]
 ASTRBOT_DB = _path("ASTRBOT_DB", HOME / ".astrbot/data/data_v4.db")
 MAGPIE_USAGE = _path("MAGPIE_USAGE", HOME / ".config/magpie/usage.jsonl")
+# The Antigravity CLI (`agy`) is the only way to read the AI Pro quota: the
+# language server holds the OAuth token and answers it. launchd gives the hub a
+# bare PATH, so the adapter also probes Homebrew's bin.
+ANTIGRAVITY_CLI = os.environ.get("ANTIGRAVITY_CLI", "").strip() or "agy"
 DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 
 PROVIDER_CURRENCY = {
@@ -89,6 +93,7 @@ PROVIDER_LABELS = {
     "apiconnect": "APIConnect",
     "ablitaration-ai": "Ablitaration AI",
     "google": "Google Gemini",
+    "antigravity": "Antigravity",
     "strata": "Strata (4090)",
     "magpie": "magpie 网关",
 }
@@ -107,6 +112,7 @@ PROVIDER_COVERAGE = {
     "apiconnect": {"coverage": "balance", "note": "余额由 magpie 读取；无公开余额接口文档"},
     "ablitaration-ai": {"coverage": "balance", "note": "余额由 magpie 读取（total_credits − total_usage）"},
     "google": {"coverage": "usage-only", "note": "Gemini 无余额接口；仅本地日志用量"},
+    "antigravity": {"coverage": "quota", "note": "AI Pro 订阅窗口（各模型组的本周/5 小时）由 agy CLI 读取；额度按 token 成本消耗，没有请求计数"},
     "strata": {"coverage": "usage-only", "note": "4090 本地推理，/metrics 逐请求采集；无费用"},
     "magpie": {"coverage": "usage-only", "note": "本机网关（127.0.0.1:3425）逐请求日志；agent 走网关后由它接管，原生日志只保留接管前历史"},
 }
