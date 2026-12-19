@@ -18,7 +18,11 @@ CURRENCY_BY_SYMBOL = {"$": "USD", "¥": "CNY", "€": "EUR", "£": "GBP"}
 MONEY_RE = re.compile(r"^\s*([$¥€£])?\s*(-?[\d,]+(?:\.\d+)?)\s*$")
 
 # Providers the hub queries itself, so magpie's copy would only duplicate them.
-COVERED_ELSEWHERE = {"deepseek", "commandcode", "codex", "kimi", "zhipu"}
+# Codex is not among them: its own adapter can only read the rate limits Codex
+# copies into a session log, and calls magpie answers itself (routing groups
+# such as auto/…) carry none. magpie reads the ChatGPT account directly, so it
+# is the authority; CodexQuotaAdapter only fills in when magpie has nothing.
+COVERED_ELSEWHERE = {"deepseek", "commandcode", "kimi", "zhipu"}
 
 
 def parse_money(text: object) -> tuple[str | None, float | None]:
@@ -222,6 +226,15 @@ def provider_snapshots(quota: Any, now_ms: int) -> list[BalanceSnapshot]:
         note = "magpie 网关 · 套餐用量"
         if entry.get("plan"):
             note += f" · {entry['plan']}"
+        plan_label = entry.get("plan")
+        if name == "codex":
+            # Same label CodexQuotaAdapter gives, so the card does not change
+            # name with whichever source wrote last.
+            plan_label = f"ChatGPT {str(plan_label).title()}" if plan_label else "Codex 套餐"
+            note = "Codex 套餐 · magpie 读取账号额度"
+            read_at = parse_iso_ms(entry.get("readAt"))
+            if read_at:
+                note += f" {datetime.fromtimestamp(read_at / 1000).strftime('%m-%d %H:%M')}"
         snapshots.append(
             BalanceSnapshot(
                 provider=name,
@@ -231,7 +244,7 @@ def provider_snapshots(quota: Any, now_ms: int) -> list[BalanceSnapshot]:
                 granted=None,
                 topped_up=None,
                 raw_json=json.dumps(
-                    {"plan_label": entry.get("plan"), "windows": windows}, ensure_ascii=False
+                    {"plan_label": plan_label, "windows": windows}, ensure_ascii=False
                 ),
                 kind="quota",
                 note=note,

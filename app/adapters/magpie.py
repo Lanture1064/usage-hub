@@ -15,6 +15,9 @@ PROVIDER_PREFIXES = (
     ("moonshot", "kimi"),
     ("fireworks", "fireworks"),
     ("digitalocean", "digitalocean"),
+    # magpie's provider entry for the 4090 is "strata-4090"; the host's own
+    # /metrics collector reports it as "strata". One name, one dashboard row.
+    ("strata", "strata"),
 )
 
 AGENT_ADAPTERS = {

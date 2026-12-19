@@ -206,6 +206,17 @@ def init_db(path: Path | None = None) -> None:
                     "UPDATE usage_events SET provider = ? WHERE event_id = ?",
                     (provider, row["event_id"]),
                 )
+        # magpie and dsh used to keep magpie's "strata-4090" provider name while
+        # the /metrics collector says "strata". Stored rows are immutable, so a
+        # replay would not rename them: unify them once.
+        applied = conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations VALUES (?)",
+            ("strata_provider_v1",),
+        )
+        if applied.rowcount:
+            conn.execute(
+                "UPDATE usage_events SET provider = 'strata' WHERE provider = 'strata-4090'"
+            )
         conn.commit()
 
 

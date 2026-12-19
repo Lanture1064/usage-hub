@@ -17,6 +17,8 @@ def map_provider(name: str) -> str:
         return "zhipu"
     if name.startswith("commandcode"):
         return "commandcode"
+    if name.startswith("strata"):
+        return "strata"
     return name
 
 

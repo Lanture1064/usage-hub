@@ -1,9 +1,38 @@
 # Optional per-model prices, in the listed currency per 1M tokens.
 # Only used when a log has no reported cost. Unlisted models stay "unknown".
-models: {}
-  # deepseek-flash:
-  #   provider: deepseek
-  #   currency: CNY
-  #   input: 0.5
-  #   output: 2.0
-  #   cache_read: 0.1
+# A provider prefix on the logged model ("auto/…", "ablitaration-ai/…") is
+# stripped before the lookup, so list the bare model name. Edits apply to
+# history too: the next scan re-prices rows that are still unpriced.
+models:
+  # abliteration.ai, prepaid USD balance.
+  # Source: https://docs.abliteration.ai/pricing.md (checked 2026-12-01).
+  # Cache reads bill at 10% of input; cache writes at the full input rate.
+  abliterated-model-large-flash:
+    provider: abliteration
+    currency: USD
+    input: 1.0
+    output: 2.0
+    cache_read: 0.1
+    cache_write: 1.0
+  abliterated-model-large-v2:
+    provider: abliteration
+    currency: USD
+    input: 3.0
+    output: 5.0
+    cache_read: 0.3
+    cache_write: 3.0
+  # Listed as deprecated on the same page; kept so old calls stay priced.
+  abliterated-model:
+    provider: abliteration
+    currency: USD
+    input: 1.0
+    output: 3.0
+    cache_read: 0.1
+    cache_write: 1.0
+  abliterated-model-large:
+    provider: abliteration
+    currency: USD
+    input: 3.0
+    output: 5.0
+    cache_read: 0.3
+    cache_write: 3.0

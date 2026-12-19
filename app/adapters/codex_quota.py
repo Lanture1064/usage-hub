@@ -88,6 +88,12 @@ def latest_rate_limits(
                 limits = payload.get("rate_limits")
                 if not isinstance(limits, dict):
                     continue
+                # Calls magpie answers itself (routing groups) come back with
+                # every window null. They say nothing about the plan, so they
+                # must not hide the last reading that did.
+                if not any(isinstance(limits.get(key), dict)
+                           for key in ("primary", "secondary")):
+                    continue
                 ts_ms = parse_iso_ms(record.get("timestamp"))
                 if best is None or (ts_ms or 0) > (best[0] or 0):
                     best = (ts_ms, limits, path)
@@ -97,6 +103,10 @@ def latest_rate_limits(
 class CodexQuotaAdapter:
     name = "codex-quota"
     kind = "quota"
+    # magpie reads the account itself; this session-log copy is the fallback,
+    # dropped whenever magpie's poll produced a Codex snapshot of its own.
+    provider = "codex"
+    yields_to = "magpie-quota"
 
     def __init__(self, root: Path | None = None) -> None:
         from .. import config
@@ -139,7 +149,7 @@ class CodexQuotaAdapter:
         }
         return [
             BalanceSnapshot(
-                provider="codex",
+                provider=self.provider,
                 ts_ms=now_ms,
                 currency=None,
                 total=None,

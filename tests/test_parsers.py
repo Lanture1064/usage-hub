@@ -712,6 +712,7 @@ def test_magpie_unpriced_records_unknown_cost(tmp_path: Path) -> None:
 def test_magpie_provider_mapping() -> None:
     assert map_provider("commandcode-plan") == "commandcode"
     assert map_provider("zhipuai-coding-plan") == "zhipu"
+    assert map_provider("strata-4090") == "strata"
     assert map_provider("zai-org") == "zhipu"
     assert map_provider("kimi-for-coding") == "kimi"
     assert map_provider("moonshotai") == "kimi"
@@ -764,8 +765,12 @@ def test_magpie_quota_snapshots_cover_new_providers() -> None:
     ]
     snaps = provider_snapshots(quota, 1_000)
     got = {s.provider: s for s in snaps}
-    # deepseek and codex are read by their own adapters; magpie sits out.
-    assert set(got) == {"apiconnect", "ablitaration-ai", "opencode-go"}
+    # deepseek is read by its own adapter; magpie sits out. Codex is magpie's:
+    # the session-log adapter only falls back when magpie has nothing.
+    assert set(got) == {"apiconnect", "ablitaration-ai", "opencode-go", "codex"}
+    codex = json.loads(got["codex"].raw_json)
+    assert codex["plan_label"] == "Codex 套餐"
+    assert codex["windows"][0]["label"] == "5 小时"
     assert (got["apiconnect"].currency, got["apiconnect"].total) == ("USD", 50.27)
     assert got["ablitaration-ai"].currency == "USD"
     assert got["opencode-go"].kind == "quota"
@@ -879,6 +884,7 @@ def test_agent_grouping_merges_gateway_and_native_names(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(main.config, "DB_PATH", db_path)
     monkeypatch.setattr(main.config, "USAGE_API_TOKEN", "")
+    monkeypatch.setattr(main.config, "ALLOW_UNAUTHENTICATED", True)
     monkeypatch.setattr(
         main, "_range", lambda *a, **k: (0, 2**62, "2026-01-01", "2026-12-31")
     )
@@ -915,6 +921,7 @@ def test_usage_group_by_gateway_and_agent(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(main.config, "DB_PATH", db_path)
     monkeypatch.setattr(main.config, "USAGE_API_TOKEN", "")
+    monkeypatch.setattr(main.config, "ALLOW_UNAUTHENTICATED", True)
     monkeypatch.setattr(
         main, "_range", lambda *a, **k: (0, 2**62, "2026-01-01", "2026-12-31")
     )
@@ -954,3 +961,91 @@ def test_magpie_quota_history_lines() -> None:
     assert readings[0]["points"][0]["at_ms"] is not None
 
 
+
+
+def test_pricing_table_prices_prefixed_models_and_history(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime
+
+    from app import config
+    from app.adapters.base import UsageEvent
+    from app.adapters.dsh_pricing import BEIJING
+    from app.ingest import price_stored_events
+
+    monkeypatch.setattr(config, "PRICING", {
+        "sample-model": {"currency": "USD", "input": 1.0, "output": 2.0, "cache_read": 0.1},
+    })
+    db_path = tmp_path / "usage.db"
+    db.init_db(db_path)
+    # A Saturday evening in Beijing: off-peak on the DeepSeek rate card.
+    off_peak = int(datetime(2026, 11, 21, 20, 0, tzinfo=BEIJING).timestamp() * 1000)
+    with db.connect(db_path) as conn:
+        db.upsert_events(conn, [
+            UsageEvent(
+                event_id="prefixed", adapter="dsh-sessions", provider="ablitaration-ai",
+                model="ablitaration-ai/sample-model", ts_ms=1_000,
+                input_tokens=1_000_000, output_tokens=1_000_000, cache_read=1_000_000,
+            ),
+            # Stored before the DeepSeek rate card was applied at parse time.
+            UsageEvent(
+                event_id="deepseek", adapter="dsh-sessions", provider="deepseek",
+                model="deepseek/deepseek-flash", ts_ms=off_peak, input_tokens=1_000_000,
+            ),
+            # No token counts at all: stays unknown rather than reporting $0.
+            UsageEvent(
+                event_id="empty", adapter="magpie", provider="deepseek",
+                model="deepseek-flash", ts_ms=off_peak,
+            ),
+        ])
+        assert price_stored_events(conn) == 2
+        assert price_stored_events(conn) == 0
+        rows = {row["event_id"]: row for row in conn.execute(
+            "SELECT event_id, cost, currency, cost_mode FROM usage_events")}
+    assert rows["prefixed"]["cost"] == 3.1  # 1.0 input + 0.1 cache read + 2.0 output
+    assert rows["prefixed"]["currency"] == "USD"
+    assert rows["deepseek"]["cost"] == 1.0  # off-peak flash input
+    assert rows["deepseek"]["currency"] == "CNY"
+    assert rows["deepseek"]["cost_mode"] == "computed"
+    assert rows["empty"]["cost_mode"] == "unknown"
+
+
+def test_codex_quota_skips_empty_rate_limits_from_routed_calls(tmp_path: Path) -> None:
+    now_s = int(time.time())
+    sessions = tmp_path / "2026" / "12" / "12"
+    sessions.mkdir(parents=True)
+
+    def line(ts: str, limits: dict) -> str:
+        return json.dumps({"timestamp": ts, "type": "event_msg",
+                           "payload": {"type": "token_count", "rate_limits": limits}})
+
+    filled = {"limit_id": "codex", "plan_type": "plus",
+              "primary": {"used_percent": 63.0, "window_minutes": 300, "resets_at": now_s + 3600},
+              "secondary": {"used_percent": 10.0, "window_minutes": 10080, "resets_at": now_s + 86400}}
+    empty = {"limit_id": "codex", "primary": None, "secondary": None, "plan_type": None}
+    (sessions / "rollout-a.jsonl").write_text(
+        line("2026-12-11T06:27:00Z", filled) + "\n"
+        + line("2026-12-12T06:27:00Z", empty) + "\n", encoding="utf-8")
+
+    found = latest_rate_limits(tmp_path)
+    assert found is not None and found[1]["primary"]["used_percent"] == 63.0
+    snapshot = CodexQuotaAdapter(root=tmp_path).fetch()[0]
+    raw = json.loads(snapshot.raw_json)
+    assert raw["plan_label"] == "ChatGPT Plus"
+    assert raw["windows"][0]["used_pct"] == 63.0
+
+
+def test_magpie_codex_quota_note_and_plan_label() -> None:
+    from app.adapters.magpie_quota import provider_snapshots
+
+    snap, = provider_snapshots([{
+        "provider": "codex", "kind": "subscription", "plan": "plus",
+        "readAt": "2026-12-14T08:37:42+08:00",
+        "windows": [{"name": "5 hours", "used": 4, "remaining": 96,
+                     "resetsAt": "2026-12-14T13:07:06+08:00"},
+                    {"name": "7 days", "used": 31, "remaining": 69}],
+    }], 1_000)
+    assert snap.provider == "codex" and snap.kind == "quota"
+    assert "magpie 读取账号额度" in snap.note
+    raw = json.loads(snap.raw_json)
+    assert raw["plan_label"] == "ChatGPT Plus"
+    assert [w["label"] for w in raw["windows"]] == ["5 小时", "本周"]
+    assert raw["windows"][1]["used_pct"] == 31.0
