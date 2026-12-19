@@ -33,6 +33,15 @@
     border-radius: 7px; cursor: pointer; font-size: 13px;
   }
   .ranges button.on { background: var(--panel-2); color: var(--text); }
+  .ranges button:hover { color: var(--text); }
+  #ranges button { white-space: nowrap; }
+  #ranges button[data-days="custom"] { display: flex; align-items: center; justify-content: center; gap: 6px; }
+  #ranges svg { width: 15px; }
+  #rangeDialog { color-scheme: dark; }
+  #rangeDialog label { display: block; font-size: 13px; color: var(--muted); }
+  #rangeDialog input { margin-top: 5px; }
+  #rangeDialog button[type="submit"] { background: var(--accent); color: var(--bg); font-weight: 600; }
+  #rangeError { color: var(--bad); }
   .ghost {
     background: var(--panel); color: var(--muted); border: 1px solid var(--line);
     border-radius: 9px; padding: 7px 12px; cursor: pointer;
@@ -54,6 +63,11 @@
   .panel h2 .hint { font-size: 11px; font-weight: 400; opacity: .7; margin-left: 8px; }
   .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
   .panel-head h2 { margin: 0; }
+  #chartTitle { color: var(--text); }
+  #rangeLabel { font-size: 12px; font-weight: 400; margin-left: 10px; }
+  .chart-stats { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: -6px 0 14px; color: var(--muted); font-size: 12px; }
+  .chart-stats strong { color: var(--text); font-weight: 550; }
+  #dailyOnly { color: var(--warn); }
   .ranges.small { padding: 3px; }
   .ranges.small button { padding: 4px 10px; font-size: 12px; }
   .chart-box { max-width: 900px; margin: 0 auto; position: relative; }
@@ -123,17 +137,27 @@
   dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
   @media (max-width: 980px) {
     .balance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #ranges { order: 1; width: 100%; }
+    #ranges button { flex: 1; }
   }
   @media (max-width: 860px) {
     .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 620px) {
     .balance-grid { grid-template-columns: 1fr; }
+    #ranges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+    #ranges button { padding: 8px 2px; }
+    #ranges button[data-days="custom"] { grid-column: span 2; }
+    #rangeLabel { display: block; margin: 3px 0 0; }
+    #chart text { font-size: 19px; }
+    #chart text[text-anchor="end"] { font-size: 17px; }
   }
   @media (max-width: 560px) {
     .cards { grid-template-columns: 1fr; }
     header { gap: 10px; }
-    .spacer { display: none; }
+    .wrap { padding: 18px 12px 40px; }
+    header .spacer { display: none; }
+    #tokenBtn { margin-left: auto; }
   }
 </style>
 </head>
@@ -143,11 +167,18 @@
     <h1>LLM Usage Hub</h1>
     <span class="pill" id="conn">连接中…</span>
     <div class="spacer"></div>
-    <div class="ranges" id="ranges">
+    <div class="ranges" id="ranges" role="group" aria-label="用量日期范围">
       <button data-days="1">今日</button>
       <button data-days="7">7 天</button>
-      <button data-days="30" class="on">30 天</button>
+      <button data-days="30" class="on" aria-pressed="true">30 天</button>
+      <button data-days="90">90 天</button>
       <button data-days="month">本月</button>
+      <button data-days="365">近一年</button>
+      <button data-days="custom" aria-haspopup="dialog">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+          <rect x="1.5" y="3" width="13" height="11.5" rx="2"/><path d="M5 1v4m6-4v4M2 7h12"/>
+        </svg>自定义
+      </button>
     </div>
     <button class="ghost" id="tokenBtn">API Token</button>
   </header>
@@ -161,11 +192,18 @@
 
   <section class="panel">
     <div class="panel-head">
-      <h2>每日 Token <span class="hint">悬停某一天查看各渠道用量</span></h2>
+      <h2><span id="chartTitle">Token 用量</span><span id="rangeLabel"></span></h2>
       <div class="ranges small" id="chartMode">
         <button data-mode="provider" class="on">供应商</button>
         <button data-mode="client">客户端</button>
       </div>
+    </div>
+    <div class="chart-stats">
+      <span id="rangeTotal"></span>
+      <span id="rangeCalls"></span>
+      <span id="rangeCost"></span>
+      <span id="peakHour"></span>
+      <span id="dailyOnly"></span>
     </div>
     <div class="chart-box">
       <svg id="chart" viewBox="0 0 720 260" role="img" aria-label="每日 token 用量"></svg>
@@ -200,11 +238,24 @@
   </section>
 
   <footer>
-    <span id="rangeLabel">—</span>
     <span>数据来自本机日志/会话与官方接口</span>
     <span>CommandCode 的 $ 金额是 GOAT 额度消耗，不是额外扣款</span>
   </footer>
 </div>
+
+<dialog id="rangeDialog" aria-labelledby="rangeHeading">
+  <form id="rangeForm">
+    <h3 id="rangeHeading">自定义日期范围</h3>
+    <p>包含起止两天。选择同一天可查看每小时用量。</p>
+    <label>开始日期<input id="rangeFrom" type="date" required></label>
+    <label>结束日期<input id="rangeTo" type="date" required></label>
+    <p id="rangeError" role="alert" hidden>结束日期不能早于开始日期</p>
+    <div class="actions">
+      <button type="button" class="ghost" id="rangeCancel">取消</button>
+      <button type="submit" class="ghost">应用</button>
+    </div>
+  </form>
+</dialog>
 
 <dialog id="tokenDialog">
   <h3>API Token</h3>
@@ -245,8 +296,10 @@ if (hashToken) {
 const state = {
   token: localStorage.getItem("usageHubToken") || "",
   days: "30",
+  custom: null,
   chartMode: "provider",
   timer: null,
+  requestId: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -257,8 +310,8 @@ function localDate(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-function rangeParams() {
-  const now = new Date();
+function rangeParams(now = new Date()) {
+  if (state.days === "custom") return state.custom;
   const start = new Date(now);
   if (state.days === "month") {
     start.setDate(1);
@@ -266,6 +319,44 @@ function rangeParams() {
     start.setDate(now.getDate() - (parseInt(state.days, 10) - 1));
   }
   return { from: localDate(start), to: localDate(now) };
+}
+
+// ISO date strings represent calendar days. Do calendar arithmetic in UTC
+// so a daylight-saving transition never shortens or lengthens the range.
+function chartInterval({ from, to }) {
+  const days = (Date.parse(to) - Date.parse(from)) / 86400000 + 1;
+  if (days === 1) return "hour";
+  if (days <= 90) return "day";
+  return days <= 366 ? "week" : "month";
+}
+
+function chartBuckets({ from, to }, interval) {
+  if (interval === "hour") {
+    return Array.from({ length: 24 }, (_, hour) => {
+      const label = `${String(hour).padStart(2, "0")}:00`;
+      const end = `${String(hour + 1).padStart(2, "0")}:00`;
+      return { key: `${from}T${label}`, label, title: `${from}  ${label}–${end}` };
+    });
+  }
+  const iso = date => date.toISOString().slice(0, 10);
+  const cursor = new Date(from);
+  if (interval === "week") cursor.setUTCDate(cursor.getUTCDate() - (cursor.getUTCDay() + 6) % 7);
+  if (interval === "month") cursor.setUTCDate(1);
+  const buckets = [];
+  const endTime = Date.parse(to);
+  while (cursor.getTime() <= endTime) {
+    const key = iso(cursor);
+    const start = key < from ? from : key;
+    const weekday = "日一二三四五六"[cursor.getUTCDay()];
+    if (interval === "month") cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+    else cursor.setUTCDate(cursor.getUTCDate() + (interval === "week" ? 7 : 1));
+    const last = iso(new Date(cursor.getTime() - 86400000));
+    const end = last > to ? to : last;
+    const label = interval === "month" ? key.slice(0, 7) : start.slice(5);
+    const title = interval === "day" ? `${key} 周${weekday}` : `${start} 至 ${end}`;
+    buckets.push({ key, label, title });
+  }
+  return buckets;
 }
 
 async function api(path) {
@@ -331,10 +422,35 @@ function renderCards(summary) {
   $("todayCost").textContent = fmtMoney(today.cost);
   $("monthCost").textContent = fmtMoney(month.cost);
   $("monthTokens").textContent = `${fmtCompact(month.tokens.total)} tokens · ${fmtCalls(month)} 次调用`;
-  $("rangeLabel").textContent = `${summary.range.from.slice(0, 10)} → ${summary.range.to.slice(0, 10)}`;
 }
 
-function renderChart(rows) {
+// A collector can finish between /summary and /usage. Keep the chart and
+// its totals on the same snapshot, including rows with only daily timestamps.
+function chartTotals(rows) {
+  let tokens = 0, known = 0, incomplete = false;
+  const cost = Object.create(null);
+  for (const row of rows) {
+    tokens += row.tokens.total;
+    known += row.known_calls;
+    if (row.calls === null) incomplete = true;
+    for (const [currency, amount] of Object.entries(row.cost || {})) {
+      cost[currency] = (cost[currency] || 0) + amount;
+    }
+  }
+  return { tokens, calls: incomplete ? null : known, known_calls: known, cost };
+}
+
+function renderChartStats(rows) {
+  const totals = chartTotals(rows);
+  $("rangeTotal").textContent = "合计 ";
+  $("rangeTotal").append(el("strong", "", `${fmtCompact(totals.tokens)} Token`));
+  $("rangeTotal").title = `${fmtInt(totals.tokens)} Token`;
+  $("rangeCalls").textContent = `${fmtCalls(totals)} 次调用`;
+  $("rangeCost").textContent = `成本 ${fmtMoney(totals.cost)}`;
+}
+
+function renderChart(rows, range, interval) {
+  renderChartStats(rows);
   const svg = $("chart");
   const tip = $("chartTip");
   tip.hidden = true;
@@ -345,7 +461,22 @@ function renderChart(rows) {
   const seriesKey = (row) => (byClient ? row.client : row.provider);
   const seriesColor = (key) => (byClient ? clientColor(key) : color(key));
   const seriesLabel = (key) => (byClient ? clientLabel(key) : key);
-  const days = [...new Set(rows.map((r) => r.bucket))].sort();
+  const hourly = interval === "hour";
+  const title = { hour: "每小时", day: "每日", week: "每周", month: "每月" }[interval] + " Token";
+  $("chartTitle").textContent = title;
+  $("rangeLabel").textContent = hourly ? range.from : `${range.from} 至 ${range.to}`;
+  svg.setAttribute("aria-label", `${title} 用量，${$("rangeLabel").textContent}`);
+  $("peakHour").textContent = "";
+  $("dailyOnly").textContent = "";
+  if (hourly) {
+    const daily = rows.filter(r => r.bucket === range.from);
+    if (daily.length) {
+      const total = daily.reduce((sum, r) => sum + r.tokens.total, 0);
+      $("dailyOnly").textContent = `含 ${fmtInt(total)} Token 仅有日汇总，未计入小时图`;
+    }
+    rows = rows.filter(r => r.bucket !== range.from);
+  }
+  const buckets = chartBuckets(range, interval);
   const series = [...new Set(rows.map(seriesKey))];
   $("legend").textContent = "";
   series.forEach((key) => {
@@ -356,25 +487,32 @@ function renderChart(rows) {
     $("legend").append(item);
   });
 
-  if (!days.length) {
+  if (!rows.length) {
     const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
     text.setAttribute("x", "360");
     text.setAttribute("y", "130");
     text.setAttribute("text-anchor", "middle");
     text.setAttribute("fill", "#8b97a8");
-    text.textContent = "该区间暂无数据";
+    text.textContent = $("dailyOnly").textContent ? "该日暂无分时数据" : "该区间暂无数据";
     svg.append(text);
     return;
   }
 
-  const W = 720, H = 260, left = 64, right = 12, top = 14, bottom = 34;
+  const W = 720, H = 260, left = 72, right = 38, top = 14, bottom = 38;
   const plotW = W - left - right, plotH = H - top - bottom;
-  const byDay = new Map(days.map((d) => [d, new Map()]));
-  rows.forEach((row) => byDay.get(row.bucket).set(seriesKey(row), row.tokens.total));
-  const totals = days.map((d) => [...byDay.get(d).values()].reduce((a, b) => a + b, 0));
-  const max = Math.max(...totals, 1);
-  const slot = plotW / days.length;
-  const barW = Math.max(2, Math.min(28, slot * 0.68));
+  const values = new Map(buckets.map(({ key }) => [key, new Map()]));
+  rows.forEach(row => values.get(row.bucket).set(seriesKey(row), row.tokens.total));
+  const totals = buckets.map(({ key }) => [...values.get(key).values()].reduce((a, b) => a + b, 0));
+  const peak = Math.max(...totals);
+  const max = Math.max(peak, 1);
+  const slot = plotW / buckets.length;
+  const barW = Math.min(36, slot * 0.72);
+  const now = new Date();
+  const currentHour = hourly && range.from === localDate(now) ? now.getHours() : null;
+  if (hourly && peak > 0) {
+    const { label } = buckets[totals.indexOf(peak)];
+    $("peakHour").textContent = `峰值 ${label} · ${fmtCompact(peak)} Token`;
+  }
 
   for (let i = 0; i <= 3; i++) {
     const y = top + (plotH * i) / 3;
@@ -391,6 +529,15 @@ function renderChart(rows) {
     svg.append(label);
   }
 
+  if (currentHour !== null && currentHour < 23) {
+    const future = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    future.setAttribute("x", left + slot * (currentHour + 1));
+    future.setAttribute("y", top);
+    future.setAttribute("width", slot * (23 - currentHour));
+    future.setAttribute("height", plotH);
+    future.setAttribute("fill", "rgba(15, 18, 24, .36)");
+    svg.append(future);
+  }
   const hoverBand = document.createElementNS("http://www.w3.org/2000/svg", "rect");
   hoverBand.setAttribute("x", left); hoverBand.setAttribute("y", top);
   hoverBand.setAttribute("width", slot); hoverBand.setAttribute("height", plotH);
@@ -398,11 +545,14 @@ function renderChart(rows) {
   hoverBand.setAttribute("pointer-events", "none");
   svg.append(hoverBand);
 
-  days.forEach((day, index) => {
+  const ticks = Math.min(7, buckets.length);
+  const labels = hourly ? [0, 4, 8, 12, 16, 20, 23] : Array.from({ length: ticks }, (_, i) =>
+    Math.round(i * (buckets.length - 1) / Math.max(1, ticks - 1)));
+  buckets.forEach(({ key: bucket, label: axisLabel }, index) => {
     const x = left + slot * index + (slot - barW) / 2;
     let y = top + plotH;
     series.forEach((key) => {
-      const value = byDay.get(day).get(key) || 0;
+      const value = values.get(bucket).get(key) || 0;
       if (!value) return;
       const height = (value / max) * plotH;
       y -= height;
@@ -412,13 +562,14 @@ function renderChart(rows) {
       rect.setAttribute("fill", seriesColor(key)); rect.setAttribute("rx", "2");
       svg.append(rect);
     });
-    if (index === 0 || index === days.length - 1 || index === Math.floor(days.length / 2)) {
+    if (labels.includes(index)) {
       const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
       label.setAttribute("x", left + slot * index + slot / 2);
       label.setAttribute("y", H - 12);
-      label.setAttribute("text-anchor", "middle"); label.setAttribute("fill", "#8b97a8");
-      label.setAttribute("font-size", "10");
-      label.textContent = day.slice(5);
+      label.setAttribute("text-anchor", "middle");
+      label.setAttribute("fill", currentHour !== null && index > currentHour ? "#687487" : "#8b97a8");
+      label.setAttribute("font-size", "11");
+      label.textContent = axisLabel;
       svg.append(label);
     }
   });
@@ -433,23 +584,21 @@ function renderChart(rows) {
     if (!box.width) return;
     const viewX = ((event.clientX - box.left) / box.width) * W;
     const index = Math.floor((viewX - left) / slot);
-    if (index < 0 || index >= days.length) {
+    if (index < 0 || index >= buckets.length) {
       hideTip();
       return;
     }
 
-    const day = days[index];
+    const bucket = buckets[index];
     const entries = series
-      .map((key) => ({ key, value: byDay.get(day).get(key) || 0 }))
+      .map((key) => ({ key, value: values.get(bucket.key).get(key) || 0 }))
       .filter((entry) => entry.value > 0)
       .sort((a, b) => b.value - a.value);
 
     tip.textContent = "";
-    const weekday = "日一二三四五六"[new Date(`${day}T00:00:00`).getDay()];
-    tip.append(el("div", "tip-date", `${day} 周${weekday}`));
-    if (!entries.length) {
-      tip.append(el("div", "tip-empty", "无用量"));
-    }
+    tip.append(el("div", "tip-date", bucket.title));
+    const future = currentHour !== null && index > currentHour && !entries.length;
+    if (!entries.length) tip.append(el("div", "tip-empty", future ? "尚未到达该时段" : "无用量"));
     entries.forEach((entry) => {
       const row = el("div", "tip-row");
       const name = el("span", "tip-name");
@@ -459,9 +608,11 @@ function renderChart(rows) {
       row.append(name, el("span", "tip-val", fmtInt(entry.value)));
       tip.append(row);
     });
-    const total = el("div", "tip-total");
-    total.append(el("span", "", "合计"), el("span", "tip-val", `${fmtInt(totals[index])} tokens`));
-    tip.append(total);
+    if (!future) {
+      const total = el("div", "tip-total");
+      total.append(el("span", "", "合计"), el("span", "tip-val", `${fmtInt(totals[index])} tokens`));
+      tip.append(total);
+    }
     tip.hidden = false;
 
     hoverBand.setAttribute("x", left + slot * index);
@@ -848,22 +999,26 @@ function renderGatewayStats(host, data) {
 }
 
 async function load() {
+  const requestId = ++state.requestId;
   const conn = $("conn");
   conn.textContent = "连接中…";
   conn.className = "pill";
   try {
-    const params = new URLSearchParams(rangeParams());
+    const range = rangeParams();
+    const interval = chartInterval(range);
+    const params = new URLSearchParams(range);
     const [summary, usage, clients, balances, providers, health, gateway] = await Promise.all([
       api(`/v1/summary?${params}`),
-      api(`/v1/usage?${params}&group_by=${state.chartMode === "client" ? "client" : "day"}`),
+      api(`/v1/usage?${params}&group_by=${state.chartMode === "client" ? "client" : "day"}&interval=${interval}`),
       api(`/v1/usage?${params}&group_by=agent`),
       api("/v1/balances"),
       api("/v1/providers"),
       api("/healthz"),
       api("/v1/gateway?period=7d").catch((err) => ({ available: false, error: err.message })),
     ]);
+    if (requestId !== state.requestId) return;
     renderCards(summary);
-    renderChart(usage.rows || []);
+    renderChart(usage.rows || [], range, interval);
     renderProviders(summary);
     renderClients(clients.rows || []);
     renderBalances(balances);
@@ -873,6 +1028,7 @@ async function load() {
     conn.textContent = "已连接";
     conn.className = "pill ok";
   } catch (err) {
+    if (requestId !== state.requestId) return;
     if (err.message !== "unauthorized") {
       conn.textContent = "连接失败";
       conn.className = "pill err";
@@ -889,6 +1045,16 @@ function openTokenDialog() {
   else dialog.setAttribute("open", "");
 }
 
+function selectRange(days) {
+  state.days = days;
+  for (const button of $("ranges").children) {
+    const active = button.dataset.days === days;
+    button.classList.toggle("on", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+  load();
+}
+
 $("tokenBtn").addEventListener("click", openTokenDialog);
 $("tokenCancel").addEventListener("click", () => $("tokenDialog").close());
 $("tokenSave").addEventListener("click", () => {
@@ -900,9 +1066,27 @@ $("tokenSave").addEventListener("click", () => {
 $("ranges").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-days]");
   if (!button) return;
-  state.days = button.dataset.days;
-  [...$("ranges").children].forEach((child) => child.classList.toggle("on", child === button));
-  load();
+  if (button.dataset.days !== "custom") return selectRange(button.dataset.days);
+  const range = state.custom || rangeParams();
+  $("rangeFrom").max = $("rangeTo").max = localDate(new Date());
+  $("rangeFrom").value = range.from;
+  $("rangeTo").value = range.to;
+  $("rangeError").hidden = true;
+  $("rangeDialog").showModal();
+});
+$("rangeCancel").addEventListener("click", () => $("rangeDialog").close());
+$("rangeForm").addEventListener("input", () => { $("rangeError").hidden = true; });
+$("rangeForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const from = $("rangeFrom").value, to = $("rangeTo").value;
+  if (to < from) {
+    $("rangeError").hidden = false;
+    $("rangeTo").focus();
+    return;
+  }
+  state.custom = { from, to };
+  $("rangeDialog").close();
+  selectRange("custom");
 });
 $("chartMode").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-mode]");

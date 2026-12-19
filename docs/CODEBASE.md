@@ -20,9 +20,9 @@ relative to the repository root.
 | `app/db.py` | 12–334 | Owns SQLite schema, additive migrations, WAL connections, event/snapshot upserts, file watermarks, collector status and the counted-events view. |
 | `app/ingest.py` | 14–291 | Scans files with pricing, reconciles, classifies subscriptions and fills missing prices. `run_once()` then polls due remote usage APIs and balances. |
 | `app/accounting.py` | 12–238 | Builds unique native/gateway associations, settles provider and missing gateway cost, collapses copies and labels unpriced subscription usage as `included`. |
-| `app/main.py` | 32–593 | Parses local-time ranges, aggregates SQL rows, enforces bearer authentication, serves the API/dashboard, runs background collection and proxies magpie's read-only gateway statistics. |
+| `app/main.py` | 32–606 | Parses local-time ranges, aggregates SQL rows, enforces bearer authentication, serves the API/dashboard, runs background collection and proxies magpie's read-only gateway statistics. |
 | `app/forensics.py` | 1–40 | Optional `USAGE_HUB_TRACE_BAD_HTTP=1` diagnostic that adds the peer and first 24 request bytes to uvicorn's invalid-HTTP log message. |
-| `static/dashboard.html` | 1–919 | Dependency-free Chinese single-page UI with inline CSS, DOM/SVG renderers, token storage and seven parallel API requests. |
+| `static/dashboard.html` | 1–1103 | Dependency-free Chinese single-page UI with inline CSS, DOM/SVG renderers, token storage and seven parallel API requests. |
 | `scripts/magpie_cutover.py` | 10–29 | Prints up to five candidate request pairs; `--apply` rebuilds associations. Neither mode deletes raw events. |
 | `config/pricing.yaml` | 1–38 | Per-million-token fallback prices; currently contains four Abliteration models. |
 | `config/plans.yaml` | 1–19 | Display labels, optional token budgets and CommandCode's configured monthly credit cap. |
@@ -192,11 +192,11 @@ Number semantics:
 | `GET /openapi.json`, `/docs`, `/redoc` | FastAPI defaults | Open generated schema and interactive API documentation; no custom routes disable them. |
 | `GET /v1/providers` | 281–314 | Configured coverage, plan metadata and available collector statuses grouped by provider. |
 | `GET /v1/summary` | 317–335 | Optional `from`/`to`; current range plus today/month totals, provider/gateway splits and display-only `fx_usd_cny`. |
-| `GET /v1/usage` | 338–412 | Optional `from`, `to`, exact `provider`, exact `model`; `group_by=day\|provider\|model\|gateway\|agent\|client`. `client` splits agents by day. All groups preserve known amounts by currency. |
-| `GET /v1/balances` | 415–507 | Latest balance/quota/spend cards plus configured plans and current-month counted tokens. Quota windows may contain counts, percentages, currency units and stale markers. |
-| `GET /v1/events` | 510–522 | Raw newest-first events; `limit=1..500` (default 100), `offset` (default 0), and `next_offset`. Includes local `source_ref`; it is not a counted-total endpoint. |
-| `POST /v1/ingest` | 525–528 | Calls `run_once(True)`. Only file watermarks are bypassed. Remote usage still obeys 60/900 s intervals, balances refresh immediately. Writes the database and may use the network. |
-| `GET /v1/gateway` | 535–583 | `period=today\|7d\|30d\|all`; read-only proxy to `MAGPIE_GATEWAY_URL/v1/magpie/usage`, with a five-second timeout. Failure returns `available=false`; locally stored magpie accounts remain available in either case. |
+| `GET /v1/usage` | 338–425 | Optional `from`, `to`, exact `provider`, exact `model`; `group_by=day\|provider\|model\|gateway\|agent\|client`. `day` and `client` split providers and agents respectively by `interval` (hour, day, week or month). All groups preserve known amounts by currency. |
+| `GET /v1/balances` | 428–520 | Latest balance/quota/spend cards plus configured plans and current-month counted tokens. Quota windows may contain counts, percentages, currency units and stale markers. |
+| `GET /v1/events` | 523–535 | Raw newest-first events; `limit=1..500` (default 100), `offset` (default 0), and `next_offset`. Includes local `source_ref`; it is not a counted-total endpoint. |
+| `POST /v1/ingest` | 538–541 | Calls `run_once(True)`. Only file watermarks are bypassed. Remote usage still obeys 60/900 s intervals, balances refresh immediately. Writes the database and may use the network. |
+| `GET /v1/gateway` | 548–596 | `period=today\|7d\|30d\|all`; read-only proxy to `MAGPIE_GATEWAY_URL/v1/magpie/usage`, with a five-second timeout. Failure returns `available=false`; locally stored magpie accounts remain available in either case. |
 
 `from`/`to` accept ISO8601. Naive values use the server's local timezone; a
 date-only `to` includes 23:59:59.999 local time. The default range is the current
@@ -217,7 +217,7 @@ raw query text.
   configured.
 - The dashboard stores its token in `localStorage` and can import `#token=...`
   from the URL fragment before removing it from browser history
-  (`static/dashboard.html:240-247`). Treat browser access and any future BFF as
+  (`static/dashboard.html:291-298`). Treat browser access and any future BFF as
   part of the secret boundary.
 - Raw events expose `source_ref`; magpie account snapshots can include account
   identifiers. Do not publish either response without an explicit redaction
@@ -225,20 +225,22 @@ raw query text.
 
 ## 7. Dashboard structure
 
-- **State and loading** (`static/dashboard.html:240-284,850-916`): token, range
-  (`1`, `7`, `30`, `month`), chart mode and a 60 s timer. Each load requests
+- **State and loading** (`static/dashboard.html:291-375,1001-1100`): token, range
+  (`1`, `7`, `30`, `90`, `month`, `365`, `custom`), chart mode and a 60 s timer. Each load requests
   summary, day/client usage, agent usage, balances, providers, health and
   gateway in parallel. Gateway failure alone is contained; another failed
-  request prevents that render pass.
-- **Summary and tables** (`326-335,481-519,668-710`): today/month cards,
+  request prevents that render pass. Only the most recent request can update the chart.
+- **Summary and tables** (`417-425,632-670,819-861`): today/month cards,
   provider cost modes, CommandCode's approximate GOAT credit label, client
   shares and lower-bound display for unknown call counts.
-- **SVG chart** (`337-479`): stacked daily provider or client bars, legend and
-  pointer tooltip. No chart package or external JavaScript is loaded.
-- **Balance/quota cards** (`521-642`): multi-currency amounts, percent/count
+- **SVG chart** (`326-360,427-630`) uses hourly, daily, weekly or monthly bars.
+  Date slots include gaps, and partial weeks and months show clipped dates in
+  tooltips. Chart totals use the same rows as the bars, including separately
+  labeled daily ledgers for single-day views. No chart package is required.
+- **Balance/quota cards** (`672-793`): multi-currency amounts, percent/count
   meters, reset times, stale-window notes, current spend and optional token
   budgets. The magpie provider quota is rendered in the gateway panel instead.
-- **Sources and gateway** (`712-848`): collector statuses, gateway health,
+- **Sources and gateway** (`863-999`): collector statuses, gateway health,
   account-specific windows/reset credits, request/error totals and TTFT/decode
   averages.
 - Dynamic API text is generally inserted with `textContent`; SVG and table DOM
@@ -280,8 +282,8 @@ dashboard regression runs.
 | `tests/test_call_counts.py` | Local/remote aggregate counts, updates, unknown subtotals, legacy migration/replay, input validation and Fireworks unknown-count isolation. |
 | `tests/test_magpie_accounts.py` | Account-specific windows, reset-credit expiry, and locally stored account output while the gateway is down. |
 | `tests/test_parsers.py` | Most local/remote payload parsers, DeepSeek samples, quota-window conversions, provider mapping, balance kind storage, selected API groupings and historical pricing fallback. |
-| `tests/test_edge_cases.py` | Authentication, all six currency groupings, fork order, collisions, cost transfer, cache accounting, plans, snapshot ties, millisecond ranges, parser failures and holiday pricing. |
-| `tests/dashboard.test.js` | Inline renderers with a minimal DOM stub, arbitrary currency maps, plan labels, unknown costs and reported credits. |
+| `tests/test_edge_cases.py` | Authentication, all six currency groupings, fork order, collisions, cost transfer, cache accounting, plans, snapshot ties, millisecond ranges, calendar intervals, parser failures and holiday pricing. |
+| `tests/dashboard.test.js` | Date presets, time buckets, chart totals and inline renderers with a minimal DOM stub, arbitrary currency maps, plan labels, unknown costs and reported credits. |
 
 Important gaps:
 

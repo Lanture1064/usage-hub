@@ -154,6 +154,18 @@ to `127.0.0.1:8787`. The [Mac mini snapshot](../TOPOLOGY.md) on 2026-12-12
 at 20:21 Shanghai time showed usage-hub on a private interface only. Check the
 actual bind before using the examples or changing either port.
 
+## Dashboard date ranges
+
+The default is the last 30 days. Choose today, 7, 30 or 90 days, this month,
+the last 365 days, or select **自定义** for an inclusive date range. The chart,
+its totals and both usage tables follow the selection. The today/month cards,
+balance snapshots and seven-day magpie statistics keep their own periods.
+
+Single days show 24 hourly slots and the peak hour. Ranges of 2–90 days use
+daily bars, 91–366 days use Monday-based weeks and longer ranges use calendar
+months. Partial weeks and months count only the selected dates. Daily DSH
+ledgers contribute to the total and appear in a separate note on hourly charts.
+
 ## API
 
 With a configured token, all `/v1/*` routes require the exact header
@@ -167,7 +179,7 @@ check. Use it only on a loopback listener.
 | GET | `/healthz` | Liveness, event count, last collector run |
 | GET | `/v1/providers` | Per-provider coverage and per-source status |
 | GET | `/v1/summary?from=&to=` | Totals plus today/month and per-provider breakdown |
-| GET | `/v1/usage?from=&to=&provider=&model=&group_by=day\|provider\|model\|gateway\|agent\|client` | Time series / grouped usage; `client` is the per-day agent split |
+| GET | `/v1/usage?from=&to=&provider=&model=&group_by=day\|provider\|model\|gateway\|agent\|client` | Grouped usage. `day` (providers) and `client` (agents) accept `interval=hour\|day\|week\|month`, default `day`. |
 | GET | `/v1/gateway?period=today\|7d\|30d\|all` | Read-only proxy of magpie's gateway accounting (latency, failures, per-agent), plus `magpie_accounts`: the accounts magpie holds and their reset credits, read from the newest local snapshot |
 | GET | `/v1/balances` | Latest balances, quota windows and current UTC calendar-month spend |
 | GET | `/v1/events?limit=&offset=` | Recent raw events for debugging |
@@ -176,6 +188,10 @@ check. Use it only on a loopback listener.
 Dates accept `YYYY-MM-DD` (local time, inclusive through 23:59:59.999 for
 `to`) or full ISO8601. Summary and all six usage groupings return known
 amounts by currency without conversion, including explicit zero amounts.
+Hourly `bucket` values use local `YYYY-MM-DDTHH:00`. DSH ledger rows retain
+`YYYY-MM-DD` because their source records only a daily total. Week and month
+keys are the date of the Monday or first day of the month, even when the
+selection starts mid-period.
 
 ```bash
 curl -s -H "Authorization: Bearer $USAGE_API_TOKEN" \
@@ -208,7 +224,7 @@ curl -s -H "Authorization: Bearer $USAGE_API_TOKEN" \
   `?group_by=agent` and the 「客户端用量」 dashboard panel, which sums the
   same totals per client, so DSH traffic routed through a subscription still
   shows up as DSH even when the spend is booked against that subscription;
-  `?group_by=client` is that same split per day, backing the chart's
+  `?group_by=client` is that same split per time interval, backing the chart's
   供应商/客户端 toggle).
   `magpie`'s own
   `/v1/magpie/usage` is proxied read-only at `GET /v1/gateway` for latency,

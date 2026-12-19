@@ -335,6 +335,21 @@ async def summary(
     }
 
 
+# Keep the time scale independent of the provider/client split. Daily DSH
+# ledgers use a synthetic noon timestamp. Preserve their date-only key so a
+# chart never attributes a whole day's usage to the noon hour.
+_LOCAL_TS = "ts_ms / 1000, 'unixepoch', 'localtime'"
+_BUCKET_SQL = {
+    "hour": (
+        "CASE WHEN adapter IN ('dsh-ledger', 'dsh-remote-ledger') "
+        f"THEN date({_LOCAL_TS}) ELSE strftime('%Y-%m-%dT%H:00', {_LOCAL_TS}) END"
+    ),
+    "day": f"date({_LOCAL_TS})",
+    "week": f"date({_LOCAL_TS}, 'weekday 0', '-6 days')",
+    "month": f"date({_LOCAL_TS}, 'start of month')",
+}
+
+
 @app.get("/v1/usage")
 async def usage(
     from_raw: str | None = Query(default=None, alias="from"),
@@ -344,8 +359,11 @@ async def usage(
     group_by: str = Query(
         default="day", pattern="^(day|provider|model|gateway|agent|client)$"
     ),
+    interval: str = Query(default="day", pattern="^(hour|day|week|month)$"),
 ):
     start_ms, end_ms, start_iso, end_iso = _range(from_raw, to_raw)
+    if interval != "day" and group_by not in ("day", "client"):
+        raise HTTPException(status_code=400, detail="interval requires group_by=day or client")
     where = ["ts_ms >= ?", "ts_ms <= ?"]
     params: list[Any] = [start_ms, end_ms]
     if provider:
@@ -357,7 +375,7 @@ async def usage(
 
     client_expr = None
     if group_by == "day":
-        bucket = "date(ts_ms / 1000, 'unixepoch', 'localtime')"
+        bucket = _BUCKET_SQL[interval]
     elif group_by == "provider":
         bucket = "provider"
     elif group_by == "gateway":
@@ -367,13 +385,8 @@ async def usage(
             f"WHEN '{adapter}' THEN '{agent}'" for adapter, agent in ADAPTER_AGENT.items()
         )
         client_expr = f"COALESCE(agent, CASE adapter {pairs} ELSE adapter END)"
-        # agent: one row per client. client: the same split per day, so the
-        # dashboard chart can stack one bar per day the way it stacks providers.
-        bucket = (
-            "date(ts_ms / 1000, 'unixepoch', 'localtime')"
-            if group_by == "client"
-            else client_expr
-        )
+        # agent totals cover the entire range, client totals cover one bucket.
+        bucket = _BUCKET_SQL[interval] if group_by == "client" else client_expr
     else:
         bucket = "provider || ' / ' || model"
 

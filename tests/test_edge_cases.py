@@ -557,6 +557,53 @@ def test_balances_preserves_codex_expired_window_as_reset(database: Path) -> Non
     assert quota["windows"][1]["stale"] is False
 
 
+@pytest.mark.parametrize("group,dimension", [("day", "provider"), ("client", "client")])
+def test_hourly_usage_keeps_daily_ledgers_separate(database: Path, group: str, dimension: str) -> None:
+    with db.connect() as conn:
+        db.upsert_events(conn, [
+            event("midnight", ts_ms=local_ms(2026, 6, 15), currency="USD", cost=1),
+            event("same-hour", ts_ms=local_ms(2026, 6, 15, 0, 59), currency="USD", cost=2),
+            event("noon", ts_ms=local_ms(2026, 6, 15, 12), currency="EUR", cost=4),
+            event("daily", adapter="dsh-remote-ledger", ts_ms=local_ms(2026, 6, 15, 12)),
+            event("last", ts_ms=local_ms(2026, 6, 16) - 1),
+            event("excluded", ts_ms=local_ms(2026, 6, 16)),
+        ])
+    client = TestClient(main.app)
+    params = {"from": "2026-06-15", "to": "2026-06-15", "group_by": group}
+    rows = client.get("/v1/usage", params={**params, "interval": "hour"}).json()["rows"]
+    assert [(r["bucket"], r["tokens"]["total"]) for r in rows] == [
+        ("2026-06-15", 120), ("2026-06-15T00:00", 240),
+        ("2026-06-15T12:00", 120), ("2026-06-15T23:00", 120),
+    ]
+    assert rows[1][dimension] == "commandcode"
+    assert rows[1]["cost"] == {"USD": 3}
+    assert rows[2]["cost"] == {"EUR": 4}
+    daily = client.get("/v1/usage", params=params).json()["rows"]
+    assert sum(r["calls"] for r in daily) == sum(r["calls"] for r in rows) == 5
+
+
+@pytest.mark.parametrize("group", ["day", "client"])
+def test_calendar_intervals_clip_to_selected_dates(database: Path, group: str) -> None:
+    with db.connect() as conn:
+        db.upsert_events(conn, [
+            event("outside", ts_ms=local_ms(2025, 12, 30)),
+            event("wed", ts_ms=local_ms(2025, 12, 31)),
+            event("sun", ts_ms=local_ms(2026, 1, 4)),
+            event("mon", ts_ms=local_ms(2026, 1, 5)),
+            event("outside-end", ts_ms=local_ms(2026, 1, 6)),
+        ])
+    client = TestClient(main.app)
+    params = {"from": "2025-12-31", "to": "2026-01-05", "group_by": group}
+    for interval, expected in [
+        ("week", [("2025-12-29", 2), ("2026-01-05", 1)]),
+        ("month", [("2025-12-01", 1), ("2026-01-01", 2)]),
+    ]:
+        rows = client.get("/v1/usage", params={**params, "interval": interval}).json()["rows"]
+        assert [(r["bucket"], r["calls"]) for r in rows] == expected
+    assert client.get("/v1/usage?interval=other").status_code == 422
+    assert client.get("/v1/usage?interval=hour&group_by=agent").status_code == 400
+
+
 def test_date_only_range_includes_midnight_and_whole_seconds_but_excludes_next_day(
     database: Path,
 ) -> None:
