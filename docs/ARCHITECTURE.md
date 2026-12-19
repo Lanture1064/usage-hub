@@ -1,11 +1,18 @@
 # Architecture and reconciliation
 
+> **状态**：`Active`
+> **运行位置**：Mac mini（macOS LaunchAgent 模板）
+> **最后核对**：2026-12-19（基于当前源码与离线回归）
+> **关联文档**：[根导航](../../README.md) · [README](../README.md) · [Codebase](CODEBASE.md) · [DSH integration plan](../../PLAN-usage-hub-in-dsh.md)
+
 This is the map I wanted on day one: what each file does, why the gateway is
 modelled as a dimension instead of a provider, and how two records of the same
 request end up in the totals exactly once.
 
-Everything below describes the code in this commit. Paths are relative to the
-repository root.
+The design sections below describe the working tree read on 2026-12-19. Paths
+are relative to the repository root. Historical measurements are labelled with
+their observation date. For the full file, adapter, route and test inventory,
+see [CODEBASE.md](CODEBASE.md).
 
 ## 1. What the service does
 
@@ -14,7 +21,7 @@ usage-hub is a single-machine bookkeeping service for personal LLM usage.
 - **Collectors** read client logs (DSH, Codex, Kimi, CommandCode, OpenCode,
   AstrBot, the magpie gateway) and a few remote ledgers, plus balance, quota and
   billing APIs.
-- **SQLite** stores every ingested event verbatim, plus a reconciliation layer
+- **SQLite** stores normalized events keyed by `event_id`, a reconciliation layer
   and a view that defines what counts.
 - **FastAPI** exposes the numbers behind a bearer token.
 - **One HTML page** renders them.
@@ -61,22 +68,21 @@ reconciliation (see §5.6).
 ## 4. Ingest pipeline
 
 ```
-client logs ──► adapter.parse_file() ─┐
-remote APIs ──► adapter.fetch()      ─┼──► UsageEvent ──► _apply_pricing()
-                                      │                        │
-                                      │                        ▼
-                                      │              upsert_events(event_id)
-                                      │                        │
-magpie usage.jsonl ───────────────────┘                        ▼
-                                                    usage_events (raw facts)
-                                                               │
-                                     reconcile_gateway() every scan
-                                                               ▼
-                                          gateway_matches / duplicate_native_events
-                                                               ▼
-                                    accounted_usage_events (the accounting view)
-                                                               ▼
-                                              /v1/summary, /v1/usage, /v1/balances
+client logs + magpie usage.jsonl ──► parse_file() ──► _apply_pricing() ─┐
+                                                                       ├─► upsert_events(event_id)
+remote usage APIs ──► fetch() ─────────────────────────────────────────┘         │
+                                                                                ▼
+                                                                     usage_events (raw facts)
+                                                                                │
+                                                     reconcile_gateway() after each local scan
+                                                                                │
+                                                     gateway_matches / duplicate_native_events
+                                                                                │
+                                                     classify_subscriptions() + stored pricing
+                                                                                ▼
+                                                         accounted_usage_events (counted rows)
+                                                                                │
+                                                               /v1/summary, /v1/usage, plans
 ```
 
 ### 4.1 Discovery and watermarks
@@ -97,20 +103,34 @@ so watermarks are an optimisation, not a correctness requirement.
 
 | Class | On conflict |
 |---|---|
-| immutable (most logs) | only `request_id` may be filled in later |
+| immutable (most logs) | only a different non-null `request_id` can update the stored row on conflict |
 | `mutable` (OpenCode) | tokens, cost and metadata are rewritten when they change |
-| `aggregate` (DSH ledger days, Fireworks billing) | the whole row is replaced |
+| `aggregate` (DSH ledger days, Fireworks billing) | changed fields trigger the same update as `mutable` |
 
 ### 4.3 Pricing fallback
 
-A log with no reported cost enters as `cost_mode=unknown`. `_apply_pricing()`
-then looks the model up **by exact string** in `config/pricing.yaml` and computes
-a cost from per-million prices if a rule exists. Anything unmatched stays
-`unknown`: the service never records a $0 report for an unpriced call.
+File adapters can emit `included` or `computed` directly. `_apply_pricing()`
+only looks up `unknown` rows with no amount. It checks `config/pricing.yaml`
+by exact model name, then by basename after the last `/`. OpenCode marks
+missing and non-positive costs `included` only for configured subscription
+providers or explicit `coding-plan` IDs. Other unpriced rows start as `unknown`.
+
+Three passes run after every scan, in this order, because each needs the previous
+one's answer:
+
+1. `reconcile_gateway()` settles which vendor an `auto/…` call really reached.
+2. `classify_subscriptions()` marks that vendor's still-unpriced rows
+   `included`: a plan already paid for costs nothing at the margin. A row whose
+   log did carry an amount keeps `reported`.
+3. `price_stored_events()` examines stored `unknown` rows with `cost IS NULL`
+   and nonzero token counts. It checks the loaded price table and then the
+   DeepSeek rate card for recognized Flash and V4-Pro names. The holiday
+   calendar covers 2026 and 2027. Changing the table and reloading
+   configuration can fill gaps. Existing computed amounts are skipped.
 
 Cost modes in use: `reported` (the log carried an amount), `computed` (derived
-from a price table, e.g. DeepSeek peak/off-peak), `included` (a subscription
-with no marginal cost), `unknown` (no price).
+from a price table, e.g. DeepSeek peak/off-peak or abliteration.ai rates),
+`included` (a subscription with no marginal cost), `unknown` (no price).
 
 ## 5. Gateway reconciliation
 
@@ -126,25 +146,26 @@ and the failure. So both are stored and an association is declared between them.
 
 ### 5.2 Matching order
 
-`gateway_matches()` (`app/accounting.py`) builds pairs in two passes.
+`gateway_matches()` (`app/accounting.py`) considers native rows from
+`commandcode`, `kimi`, `opencode`, `codex` and `dsh-sessions` in two passes.
 
 **Pass 1 — shared response id.** The gateway logs a `response_id`; clients that
 record one store it in `request_id`. A pair with the same `(agent, request_id)`
-is accepted outright, with no time constraint at all. (In this database it is
-the only path that fires for DSH: all 10,428 matched DSH pairs share an id.)
+has no time constraint, but it is accepted only when the candidate is unique in
+both directions. The 2026-11-29 notes disagree on the DSH denominator
+(10,428 here and 10,418 in §9.2). Treat those figures as unverified.
 
 **Pass 2 — signature fallback.** For logs that predate shared ids, or where the
 client never recorded one, two rows may only match if all of these hold:
 
-- same agent (`ADAPTER_AGENT` maps `dsh-sessions`, `dsh-ledger` and
-  `dsh-remote-ledger` to `dsh`, and so on);
+- same agent (daily ledgers participate in display grouping only);
 - same model basename (`model.split("/")[-1]`, so `magpie/foo/bar` matches
   `deepseek/bar`);
-- identical `input`, `output`, `cache_read`, `cache_write`;
+- identical `input`, `output`, `cache_read`, `cache_write` with positive sum;
 - session ids compatible (equal if both are present);
-- not both carrying a *different* explicit request id;
+- at least one missing request id;
 - same provider, unless the native row is explicitly routed (`model` starts
-  with `magpie/`);
+  with `magpie/`, or its stored provider is `magpie`);
 - timestamp within 5 s, or within 120 s for an explicitly routed row.
 
 **Verdict — uniqueness.** A candidate pair is accepted only if it is the only
@@ -154,10 +175,9 @@ belong to each other, neither association is declared.
 ### 5.3 Signature normalisation
 
 `_signature()` adjusts one client before comparing: **CommandCode reports a
-prompt total that already includes cached tokens**, so for its routed records
-`input_tokens` is reduced by `cache_read + cache_write` first. Without this the
-fallback would never fire for CommandCode — and today it is the *only* path that
-matches CommandCode at all, since none of its rows carry a shared response id.
+prompt total that already includes cached tokens**. Only when the model starts
+with `magpie/` does the signature subtract `cache_read + cache_write`, with a
+floor of zero. CommandCode's adapter emits no shared response ID.
 
 ### 5.4 Forked sessions
 
@@ -165,8 +185,11 @@ Resuming or forking a DSH session copies the history into a new
 `session.v4.jsonl.zstd`, so the same response — same message id, same token
 counts — appears in several files. `duplicate_natives()` keeps one keeper per
 `(adapter, request_id, signature)` and records the rest in
-`duplicate_native_events`. The keeper is then matched (or counted) normally; the
-copies are suppressed by the view.
+`duplicate_native_events`. Both passes sort by `event_id` and keep the first
+row with a given nonempty request ID and signature. The keeper is then matched
+or counted normally. The view suppresses copies. DSH is the observed case, but the same rule
+applies to every local adapter in the request-matching set that carries a
+`request_id`.
 
 ### 5.5 What the view keeps
 
@@ -194,27 +217,32 @@ debugging tools, not totals.
 These are the properties a change must not break:
 
 1. Every ingested row stays in `usage_events`; exclusions are a view decision.
-2. A native row is suppressed only if its partner row exists and is itself
-   counted. No suppression by time alone.
+2. The view excludes native copies listed in `duplicate_native_events` and
+   native matches with an existing Magpie partner. Time alone is insufficient.
 3. An association is unique in both directions, or not made at all.
-4. Re-running reconciliation is idempotent: it deletes and rebuilds the two
-   association tables and never touches event rows, except to correct `provider`
-   from a matched gateway row when the client only knew a routing group.
+4. Re-running reconciliation on unchanged input rebuilds both association
+   tables idempotently. Only unique pairs in `gateway_matches` can exchange
+   metadata. With a shared nonempty request ID, the gateway settles a native
+   `unknown` or `magpie` provider. For either matching pass a missing gateway
+   cost inherits the native amount, currency and mode. Known gateway amounts
+   including zero remain authoritative.
 5. Re-running reconciliation after a new file arrives (or a log rotates) still
    finds the pairs, because it is a full recomputation, not an increment.
 
 ## 6. What a number means
 
-- **tokens**: `input + output + cache_read + cache_write`. `reasoning` is stored
+- **tokens**: `input + output + cache_read + cache_write`. For CommandCode,
+  aggregates use `max(0, raw_input - cache_read - cache_write)` per row.
+  Signature matching reads raw events independently. `reasoning` is stored
   and reported separately, not added to the total.
 - **calls**: one per request row. Aggregate rows that cannot state how many
   requests they represent have `calls = NULL`; a total containing one of those
   reports `calls: null` and a `known_calls` lower bound rather than inventing a
   count.
-- **cost**: per currency, from the cost modes above. Requests that never
-  carried a price stay `unknown`.
+- **cost**: `/v1/summary` and `/v1/usage` group known amounts by currency,
+  including zero. Missing amounts can be `unknown` or `included`.
 - **excluded from totals on purpose**: Fireworks billing aggregates (they
-  overlap the request rows) and matched native rows (their gateway twin is
+  overlap the request rows), forked copies and matched native rows (their gateway twin is
   counted instead).
 
 ## 7. Running it
@@ -224,13 +252,15 @@ These are the properties a change must not break:
 | Usage scan | every 60 s |
 | Balance/quota poll | every 15 min |
 | Remote usage poll | per adapter: Strata 60 s, Fireworks 900 s |
-| Auth | `Authorization: Bearer $USAGE_API_TOKEN` on `/v1/*` |
+| Auth | With a configured token, missing or incorrect credentials give 401 on `/v1/*`. With no configured token the default is 503. `USAGE_HUB_ALLOW_UNAUTHENTICATED=1` opens all bound interfaces in that case. |
 | Migrations | applied at startup; some one-time migrations clear `file_state` to force a replay |
 
 Endpoints: `/healthz`, `/`, `/v1/providers`, `/v1/summary`, `/v1/usage`,
 `/v1/balances`, `/v1/events`, `/v1/gateway`, `POST /v1/ingest`.
 
-Manual tools:
+`POST /v1/ingest` and `--force` bypass file watermarks only. Remote usage
+retains its polling intervals. Ingest writes SQLite and may call external
+services. Even cutover preview calls `db.init_db()` and can apply migrations.
 
 ```bash
 .venv/bin/python -m app.ingest --once            # scan once, print per-adapter stats
@@ -257,7 +287,7 @@ actually been exercised).
 | Gateway requests | 14,154 |
 | Matched pairs | 12,377 (87.4 % of gateway rows) |
 | Fork copies collapsed | 11,936 (all DSH) |
-| Unmatched gateway rows | 1,782 |
+| Unmatched gateway rows | 1,782 reported, 1,777 implied by 14,154 − 12,377. The historical discrepancy remains unresolved |
 | Balance snapshots stored | 29,226 |
 | Database size | 264 MB |
 | Test suite | 76 passed in 3.9 s |
@@ -283,15 +313,16 @@ sqlite3 -readonly "$DB" \
 
 ## 9. Known observations
 
-Found while writing this document; tracked here rather than fixed in the same
-commit.
+The measurements and incidents below were found on 2026-11-29; they are not a
+current health check. See [the edge-case audit](EDGE-CASE-AUDIT.md) for the
+2026-12-19 fixes and [CODEBASE.md](CODEBASE.md) for remaining test gaps.
 
-### 9.1 CommandCode cache is counted twice when a pair is missing
+### 9.1 Historical CommandCode double counting (fixed in B5)
 
 Every matched CommandCode pair satisfies `native.input − native.cache_read ==
 gateway.input`, i.e. the client's prompt total includes cached tokens. The
-4,063 CommandCode rows without a gateway twin are still summed as
-`input + cache_read`, so 640 M of the 1.30 B tokens in that slice are the same
+4,063 CommandCode rows without a gateway twin were then summed as
+`input + cache_read`, so 640 M of the 1.30 B tokens in that slice were the same
 tokens counted again — about 11 % of the all-time total.
 
 ### 9.2 A match silently switches accounting basis
@@ -300,18 +331,17 @@ Matched rows are counted from the gateway record, unmatched ones from the client
 record. Harmless while the two agree (DSH: 10,415 of 10,418 pairs identical),
 fragile as soon as a client changes how it reports usage.
 
-### 9.3 Cost can disappear when a pair is matched
+### 9.3 Historical matched cost loss (fixed in B4)
 
-The view keeps the gateway row. If only the client row carried a `cost`, that
-number is dropped. Latent today, because `config/pricing.yaml` is empty and
-magpie rows carry no cost — but it is the first thing that breaks when prices
-are filled in.
+The view keeps the gateway row. Previously, a client-only amount could
+disappear from totals. Reconciliation now copies the complete cost tuple
+before subscription classification and stored pricing.
 
 ### 9.4 Reconciliation is full-table, every 60 s
 
 Every scan loads all gateway and client rows into Python and rebuilds both
-association tables. 149 ms + 44 ms at the current size; linear in history, with
-no index on `request_id`.
+association tables. The 2026-11-29 measurement was 149 ms + 44 ms; growth is
+linear in history, with no index on `request_id`.
 
 ### 9.5 Balance snapshots are never pruned
 
@@ -326,15 +356,16 @@ longer read by anything.
 
 ### 9.7 A collector can fail silently for weeks
 
-The Strata metrics endpoint has returned 502 since 2026-11-06. Each scan logs
-the failure, which is only visible in the logs — 31 k error lines so far — and
-not on the dashboard, where the panel simply lacks that source.
+On 2026-11-29, the observed Strata metrics endpoint had returned 502 since
+2026-11-06. Each scan logged the failure — about 31 k error lines at that point —
+while the dashboard could only show the collector error state or omit a source
+with no rows. Current endpoint health was not checked in this documentation pass.
 
 ## 10. Reading order
 
 To rebuild the mental model from the code, read in this order:
 
-1. `app/accounting.py` — the whole idea in 150 lines.
+1. `app/accounting.py` — the whole idea in about 180 lines.
 2. `app/db.py`, the `accounted_usage_events` view and `upsert_events()`.
 3. `app/ingest.py` — where watermarks and reconciliation hook in.
 4. `app/adapters/magpie.py` and `app/adapters/dsh_sessions.py` — the two sides of
