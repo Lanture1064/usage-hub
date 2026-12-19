@@ -24,7 +24,8 @@ def _load_dotenv(path: Path) -> None:
         os.environ.setdefault(key.strip(), value)
 
 
-_load_dotenv(BASE_DIR / ".env")
+if os.environ.get("USAGE_HUB_SKIP_DOTENV") != "1":
+    _load_dotenv(BASE_DIR / ".env")
 
 
 def _path(env: str, default: Path) -> Path:
@@ -34,6 +35,10 @@ def _path(env: str, default: Path) -> Path:
 
 DB_PATH = _path("USAGE_HUB_DB", HOME / "Library/Application Support/usage-hub/usage.db")
 USAGE_API_TOKEN = os.environ.get("USAGE_API_TOKEN", "").strip()
+# 未配置 token 时 /v1 一律拒绝；只有本地调试才打开这个开关。
+ALLOW_UNAUTHENTICATED = (
+    os.environ.get("USAGE_HUB_ALLOW_UNAUTHENTICATED", "").strip() == "1"
+)
 FX_USD_CNY = float(os.environ.get("FX_USD_CNY", "7.1"))
 
 COMMANDCODE_ROOT = _path("COMMANDCODE_PROJECTS", HOME / ".commandcode/projects")
@@ -118,6 +123,18 @@ PROVIDER_COVERAGE = {
     "strata": {"coverage": "usage-only", "note": "4090 本地推理，/metrics 逐请求采集；无费用"},
     "magpie": {"coverage": "usage-only", "note": "本机网关（127.0.0.1:3425）逐请求日志；agent 走网关后由它接管，原生日志只保留接管前历史"},
 }
+
+# Providers whose marginal cost per token is zero: a plan is already paid for,
+# so their rows are recorded as "included" rather than left "unknown" (which
+# reads as a lost price) or reported as a $0 charge. Rows whose log did carry an
+# amount keep it — CommandCode's CLI writes an estimate of the credit it drew.
+SUBSCRIPTION_PROVIDERS = frozenset({
+    "commandcode",  # GOAT plan
+    "opencode-go",  # OpenCode Go windows
+    "codex",        # ChatGPT plan
+    "kimi",         # Kimi coding plan
+    "antigravity",  # Google AI Pro
+})
 
 
 def _load_yaml(relative: str) -> dict[str, Any]:

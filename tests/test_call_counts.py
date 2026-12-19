@@ -19,6 +19,7 @@ def database(tmp_path, monkeypatch):
     path = tmp_path / 'usage.db'
     monkeypatch.setattr(config, 'DB_PATH', path)
     monkeypatch.setattr(config, 'USAGE_API_TOKEN', '')
+    monkeypatch.setattr(config, 'ALLOW_UNAUTHENTICATED', True)
     monkeypatch.setattr(main, '_range', lambda *args, **kwargs: (0, 2**62, 'from', 'to'))
     db.init_db()
     return path
