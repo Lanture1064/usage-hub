@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import config, db, ingest, main
-from app.accounting import gateway_matches, reconcile_gateway
+from app.accounting import classify_subscriptions, gateway_matches, reconcile_gateway
 from app.adapters.base import UsageEvent
 from app.adapters.commandcode import CommandCodeAdapter
 from app.adapters.dsh_sessions import events_from_lines
@@ -22,6 +22,7 @@ def database(tmp_path, monkeypatch):
     path = tmp_path / 'usage.db'
     monkeypatch.setattr(config, 'DB_PATH', path)
     monkeypatch.setattr(config, 'USAGE_API_TOKEN', '')
+    monkeypatch.setattr(config, 'ALLOW_UNAUTHENTICATED', True)
     db.init_db()
     return path
 
@@ -320,3 +321,180 @@ def test_gateway_log_rotation_does_not_reintroduce_matched_native(database, tmp_
     ingest.run_usage()
     with db.connect() as conn:
         assert totals(conn)['calls'] == 1
+
+
+def test_subscription_rows_are_marked_included(database):
+    with db.connect() as conn:
+        db.upsert_events(conn, [
+            gateway(event_id='goat', provider='commandcode',
+                    model='deepseek/deepseek-v4.1-flash-fast'),
+            gateway(event_id='go', provider='opencode-go',
+                    model='deepseek-v4.1-flash'),
+            gateway(event_id='paid', provider='deepseek', model='deepseek-flash'),
+            event('billed', provider='commandcode', cost=0.25, currency='USD',
+                  cost_mode='reported'),
+        ])
+        assert classify_subscriptions(conn) == 2
+        modes = {row['event_id']: row['cost_mode']
+                 for row in conn.execute('SELECT event_id, cost_mode FROM usage_events')}
+        costs = {row['event_id']: row['cost']
+                 for row in conn.execute('SELECT event_id, cost FROM usage_events')}
+        assert classify_subscriptions(conn) == 0
+    assert modes['goat'] == 'included'
+    assert modes['go'] == 'included'
+    assert costs['goat'] is None
+    # A paid provider keeps its unknown price; a label a log carried is withdrawn.
+    assert modes['paid'] == 'unknown'
+    assert modes['billed'] == 'reported'
+    assert costs['billed'] == 0.25
+
+
+def strata_server(name='server', **kwargs):
+    fields = dict(adapter='strata', provider='strata', model='qwen', ts_ms=101_000,
+                  input_tokens=100, output_tokens=20, cache_read=50)
+    fields.update(kwargs)
+    return event(name, **fields)
+
+
+def strata_gateway(name='routed', **kwargs):
+    fields = dict(adapter='magpie', gateway='magpie', agent='Orca-Agents',
+                  provider='strata', model='qwen', ts_ms=100_000,
+                  input_tokens=100, output_tokens=20, cache_read=50)
+    fields.update(kwargs)
+    return event(name, **fields)
+
+
+def accounted_ids(conn):
+    return {row[0] for row in conn.execute('SELECT event_id FROM accounted_usage_events')}
+
+
+@pytest.mark.parametrize('gateway_first', [True, False])
+def test_strata_server_row_of_a_magpie_request_counts_once(database, gateway_first):
+    rows = [strata_gateway(), strata_server()]
+    with db.connect() as conn:
+        db.upsert_events(conn, rows if gateway_first else rows[::-1])
+        reconcile_gateway(conn)
+        assert accounted_ids(conn) == {'routed'}
+        assert conn.execute('SELECT COUNT(*) FROM usage_events').fetchone()[0] == 2
+
+
+def test_strata_long_generation_finishing_minutes_later_still_pairs(database):
+    with db.connect() as conn:
+        db.upsert_events(conn, [strata_gateway(), strata_server(ts_ms=100_000 + 170_000,
+                                                                model='other-label')])
+        reconcile_gateway(conn)
+        assert accounted_ids(conn) == {'routed'}
+
+
+def test_strata_direct_and_gateway_only_requests_both_count(database):
+    with db.connect() as conn:
+        db.upsert_events(conn, [strata_server('direct'),
+                                strata_gateway('gateway-only', output_tokens=99)])
+        reconcile_gateway(conn)
+        assert accounted_ids(conn) == {'direct', 'gateway-only'}
+
+
+@pytest.mark.parametrize('overrides', [
+    {'ts_ms': 100_000 + 181_000}, {'ts_ms': 100_000 - 11_000},
+    {'input_tokens': 101}, {'cache_read': 0}, {'output_tokens': 0, 'input_tokens': 0, 'cache_read': 0},
+])
+def test_strata_rows_outside_window_or_with_other_tokens_are_kept(database, overrides):
+    with db.connect() as conn:
+        server = strata_server(**overrides)
+        gateway_row = strata_gateway()
+        if 'output_tokens' in overrides:
+            gateway_row = strata_gateway(output_tokens=0, input_tokens=0, cache_read=0)
+        db.upsert_events(conn, [gateway_row, server])
+        reconcile_gateway(conn)
+        assert accounted_ids(conn) == {'routed', 'server'}
+
+
+def test_strata_ambiguous_identical_requests_are_kept(database):
+    with db.connect() as conn:
+        db.upsert_events(conn, [strata_gateway('a'), strata_gateway('b', ts_ms=100_500),
+                                strata_server()])
+        reconcile_gateway(conn)
+        assert accounted_ids(conn) == {'a', 'b', 'server'}
+
+
+def test_strata_server_row_drops_even_when_gateway_row_matched_a_client(database):
+    with db.connect() as conn:
+        db.upsert_events(conn, [
+            strata_gateway(agent='dsh', request_id='resp'),
+            event('client', adapter='dsh-sessions', provider='strata', model='qwen',
+                  request_id='resp', input_tokens=100, output_tokens=20, cache_read=50),
+            strata_server(),
+        ])
+        reconcile_gateway(conn)
+        assert accounted_ids(conn) == {'routed'}
+
+
+def test_stored_strata_4090_provider_is_renamed_once(database):
+    with db.connect() as conn:
+        db.upsert_events(conn, [strata_gateway(provider='strata-4090')])
+        conn.execute("DELETE FROM schema_migrations WHERE name = 'strata_provider_v1'")
+        conn.commit()
+    db.init_db()
+    with db.connect() as conn:
+        assert conn.execute('SELECT provider FROM usage_events').fetchone()[0] == 'strata'
+
+
+class _FakeBalanceAdapter:
+    def __init__(self, name, snapshots=(), error=None, provider=None, yields_to=None):
+        self.name, self.kind = name, 'quota'
+        self._snapshots, self._error = list(snapshots), error
+        if provider:
+            self.provider = provider
+        if yields_to:
+            self.yields_to = yields_to
+
+    def fetch(self):
+        if self._error:
+            raise RuntimeError(self._error)
+        return self._snapshots
+
+
+def _quota(provider, note):
+    from app.adapters.base import BalanceSnapshot
+    return BalanceSnapshot(provider=provider, ts_ms=1_000, currency=None, total=None,
+                           granted=None, topped_up=None, raw_json='{}', kind='quota', note=note)
+
+
+@pytest.mark.parametrize('magpie_has_codex', [True, False])
+def test_codex_session_log_quota_only_fills_in_when_magpie_has_none(
+        database, monkeypatch, magpie_has_codex):
+    magpie_snaps = [_quota('magpie', 'gateway')]
+    if magpie_has_codex:
+        magpie_snaps.append(_quota('codex', 'from magpie'))
+    adapters = [
+        _FakeBalanceAdapter('codex-quota', [_quota('codex', 'from logs')],
+                            provider='codex', yields_to='magpie-quota'),
+        _FakeBalanceAdapter('magpie-quota', magpie_snaps),
+    ]
+    monkeypatch.setattr(ingest, 'balance_adapters', lambda: adapters)
+    result = ingest.run_balances()
+    with db.connect() as conn:
+        notes = [row[0] for row in conn.execute(
+            "SELECT note FROM balance_snapshots WHERE provider = 'codex'")]
+        status = conn.execute(
+            "SELECT status, message FROM collector_status WHERE adapter = 'codex-quota'").fetchone()
+    if magpie_has_codex:
+        assert notes == ['from magpie']
+        assert tuple(status) == ('ok', '由 magpie-quota 提供')
+    else:
+        assert notes == ['from logs']
+        assert result['codex-quota']['snapshots'] == 1
+
+
+def test_codex_session_log_failure_is_not_an_error_when_magpie_covers_it(database, monkeypatch):
+    adapters = [
+        _FakeBalanceAdapter('codex-quota', error='rate_limits had no usable windows',
+                            provider='codex', yields_to='magpie-quota'),
+        _FakeBalanceAdapter('magpie-quota', [_quota('codex', 'from magpie')]),
+    ]
+    monkeypatch.setattr(ingest, 'balance_adapters', lambda: adapters)
+    result = ingest.run_balances()
+    assert result['codex-quota']['error'] is None
+    with db.connect() as conn:
+        assert conn.execute("SELECT status FROM collector_status "
+                            "WHERE adapter = 'codex-quota'").fetchone()[0] == 'ok'
