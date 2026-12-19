@@ -36,10 +36,10 @@ def _parse_dt(value: str | None, end_of_day: bool = False) -> datetime | None:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"invalid datetime: {value}") from exc
+    if end_of_day and len(value) <= 10:
+        parsed = parsed.replace(hour=23, minute=59, second=59, microsecond=999_999)
     if parsed.tzinfo is None:
         parsed = parsed.astimezone()
-    if end_of_day and len(value) <= 10:
-        parsed = parsed.replace(hour=23, minute=59, second=59)
     return parsed
 
 
@@ -76,9 +76,18 @@ def _cost_map(rows: Any) -> dict[str, float]:
     return result
 
 
-# SUM ignores NULL, so report the known subtotal separately whenever a source
-# cannot tell us how many requests an aggregate represents.
-_CALL_SQL = "SUM(calls) calls, SUM(CASE WHEN calls IS NULL THEN 1 ELSE 0 END) unknown_call_rows, "
+# CommandCode's raw prompt includes both cache fields. Normalize each row
+# before aggregation, keeping the raw input available for matching and /events.
+_INPUT_SQL = (
+    "CASE WHEN adapter = 'commandcode' THEN MAX(0, input_tokens - cache_read - cache_write) "
+    "ELSE input_tokens END"
+)
+_USAGE_SUMS_SQL = (
+    f"SUM({_INPUT_SQL}) input_tokens, SUM(output_tokens) output_tokens, "
+    "SUM(cache_read) cache_read, SUM(cache_write) cache_write, SUM(reasoning) reasoning, "
+    # SUM ignores NULL. Track unknown counts alongside the known subtotal.
+    "SUM(calls) calls, SUM(CASE WHEN calls IS NULL THEN 1 ELSE 0 END) unknown_call_rows"
+)
 
 
 def _call_sums(row: Any) -> dict[str, Any]:
@@ -89,9 +98,7 @@ def _call_sums(row: Any) -> dict[str, Any]:
 
 def _summary(conn: Any, start_ms: int, end_ms: int) -> dict[str, Any]:
     totals_rows = conn.execute(
-        "SELECT provider, " + _CALL_SQL + "SUM(input_tokens) input_tokens, "
-        "SUM(output_tokens) output_tokens, SUM(cache_read) cache_read, "
-        "SUM(cache_write) cache_write, SUM(reasoning) reasoning "
+        f"SELECT provider, {_USAGE_SUMS_SQL} "
         "FROM accounted_usage_events WHERE ts_ms >= ? AND ts_ms <= ? GROUP BY provider",
         (start_ms, end_ms),
     ).fetchall()
@@ -152,9 +159,7 @@ def _summary(conn: Any, start_ms: int, end_ms: int) -> dict[str, Any]:
 
     by_gateway = []
     for row in conn.execute(
-        "SELECT gateway, " + _CALL_SQL + "SUM(input_tokens) input_tokens, "
-        "SUM(output_tokens) output_tokens, SUM(cache_read) cache_read, "
-        "SUM(cache_write) cache_write, SUM(reasoning) reasoning "
+        f"SELECT gateway, {_USAGE_SUMS_SQL} "
         "FROM accounted_usage_events WHERE ts_ms >= ? AND ts_ms <= ? GROUP BY gateway",
         (start_ms, end_ms),
     ).fetchall():
@@ -217,6 +222,17 @@ async def _background_loop(stop: asyncio.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not config.USAGE_API_TOKEN:
+        if config.ALLOW_UNAUTHENTICATED:
+            LOG.warning(
+                "USAGE_API_TOKEN is not set and USAGE_HUB_ALLOW_UNAUTHENTICATED=1; "
+                "/v1 accepts unauthenticated requests. Only use this on loopback."
+            )
+        else:
+            LOG.warning(
+                "USAGE_API_TOKEN is not set; /v1 is closed (503). "
+                "Set it in .env, or USAGE_HUB_ALLOW_UNAUTHENTICATED=1 for local-only use."
+            )
     db.init_db()
     stop = asyncio.Event()
     task = asyncio.create_task(_background_loop(stop))
@@ -233,10 +249,17 @@ app = FastAPI(title="usage-hub", version="1.0.0", lifespan=lifespan)
 @app.middleware("http")
 async def require_token(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/v1/") and config.USAGE_API_TOKEN:
-        header = request.headers.get("authorization", "")
-        if header != f"Bearer {config.USAGE_API_TOKEN}":
-            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    if path.startswith("/v1/"):
+        if not config.USAGE_API_TOKEN:
+            if not config.ALLOW_UNAUTHENTICATED:
+                return JSONResponse(
+                    {"detail": "USAGE_API_TOKEN is not configured; /v1 is closed"},
+                    status_code=503,
+                )
+        else:
+            header = request.headers.get("authorization", "")
+            if header != f"Bearer {config.USAGE_API_TOKEN}":
+                return JSONResponse({"detail": "unauthorized"}, status_code=401)
     return await call_next(request)
 
 
@@ -354,42 +377,38 @@ async def usage(
     else:
         bucket = "provider || ' / ' || model"
 
-    split_by_provider = group_by in ("day", "model")
-    split_by_client = group_by == "client"
-    rows = []
+    dimensions = {"bucket": bucket}
+    if group_by in ("day", "model"):
+        dimensions["provider"] = "provider"
+    elif group_by == "client":
+        dimensions["client"] = client_expr
+    columns = ", ".join(f"{expr} AS {name}" for name, expr in dimensions.items())
+    groups = ", ".join(dimensions)
+    source = f"FROM accounted_usage_events WHERE {' AND '.join(where)}"
+    costs: dict[tuple, list[Any]] = {}
     with db.connect() as conn:
+        # Use the same snapshot and complete grouping key for counts and amounts.
+        conn.execute("BEGIN")
         rows = conn.execute(
-            f"SELECT {bucket} AS bucket, "
-            + ("provider, " if split_by_provider else "")
-            + (f"{client_expr} AS client, " if split_by_client else "")
-            + "SUM(input_tokens) input_tokens, SUM(output_tokens) output_tokens, "
-            "SUM(cache_read) cache_read, SUM(cache_write) cache_write, "
-            "SUM(reasoning) reasoning, " + _CALL_SQL +
-            "SUM(CASE WHEN currency = 'CNY' THEN cost ELSE 0 END) cost_cny, "
-            "SUM(CASE WHEN currency = 'USD' THEN cost ELSE 0 END) cost_usd "
-            f"FROM accounted_usage_events WHERE {' AND '.join(where)} "
-            f"GROUP BY bucket{', provider' if split_by_provider else ''}"
-            f"{', client' if split_by_client else ''} ORDER BY bucket",
+            f"SELECT {columns}, {_USAGE_SUMS_SQL} {source} GROUP BY {groups} ORDER BY {groups}",
             params,
         ).fetchall()
+        for row in conn.execute(
+            f"SELECT {columns}, currency, SUM(cost) cost {source} "
+            f"AND cost IS NOT NULL AND currency IS NOT NULL GROUP BY {groups}, currency",
+            params,
+        ):
+            costs.setdefault(tuple(row[name] for name in dimensions), []).append(row)
     result = []
     for row in rows:
-        item = dict(row)
-        if not split_by_provider:
-            item["provider"] = None
-        tokens = _token_sums(row)
-        item["tokens"] = tokens
-        item["cost"] = {
-            key: round(float(item.pop(name) or 0), 8)
-            for key, name in (("CNY", "cost_cny"), ("USD", "cost_usd"))
-            if item.get(name)
-        }
-        item.pop("cost_cny", None)
-        item.pop("cost_usd", None)
-        for key in ("input_tokens", "output_tokens", "cache_read", "cache_write", "reasoning"):
-            item.pop(key, None)
-        item.update(_call_sums(row))
-        result.append(item)
+        key = tuple(row[name] for name in dimensions)
+        result.append({
+            "provider": None,
+            **{name: row[name] for name in dimensions},
+            "tokens": _token_sums(row),
+            "cost": _cost_map(costs.get(key, [])),
+            **_call_sums(row),
+        })
     return {"range": {"from": start_iso, "to": end_iso}, "group_by": group_by, "rows": result}
 
 
@@ -402,7 +421,7 @@ async def balances():
             "GROUP BY provider, currency, kind) latest "
             "ON b.provider = latest.provider AND b.currency IS latest.currency "
             "AND b.kind = latest.kind AND b.ts_ms = latest.ts "
-            "ORDER BY b.provider, b.kind, b.currency"
+            "ORDER BY b.provider, b.kind, b.currency, b.id DESC"
         ).fetchall()
         seen = set()
         balance_items = []
@@ -470,7 +489,7 @@ async def balances():
         used = {
             row["provider"]: int(row["tokens"] or 0)
             for row in conn.execute(
-                "SELECT provider, SUM(input_tokens + output_tokens + cache_read + cache_write) tokens "
+                f"SELECT provider, SUM({_INPUT_SQL} + output_tokens + cache_read + cache_write) tokens "
                 "FROM accounted_usage_events WHERE ts_ms >= ? AND ts_ms <= ? GROUP BY provider",
                 (month_start, month_end),
             )
@@ -523,7 +542,7 @@ def _magpie_accounts() -> dict[str, Any]:
         row = conn.execute(
             "SELECT ts_ms, raw_json FROM balance_snapshots "
             "WHERE provider = 'magpie' AND kind = 'quota' "
-            "ORDER BY ts_ms DESC LIMIT 1"
+            "ORDER BY ts_ms DESC, id DESC LIMIT 1"
         ).fetchone()
     if row is None:
         return {}
