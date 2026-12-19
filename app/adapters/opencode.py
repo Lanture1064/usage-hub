@@ -45,7 +45,9 @@ class OpenCodeAdapter:
             ts_ms = int(created)
         except (TypeError, ValueError):
             return
-        provider = map_provider(str(record.get("providerID") or "unknown"))
+        provider_id = str(record.get("providerID") or "unknown")
+        provider = map_provider(provider_id)
+        is_plan = provider in config.SUBSCRIPTION_PROVIDERS or "coding-plan" in provider_id.lower()
         model = str(record.get("modelID") or "unknown")
         cache = tokens.get("cache") or {}
         cost = as_float(record.get("cost"))
@@ -66,7 +68,7 @@ class OpenCodeAdapter:
             reasoning=as_int(tokens.get("reasoning")),
             cost=cost,
             currency=config.currency_for(provider) if cost is not None else None,
-            cost_mode="reported" if cost is not None else "included",
+            cost_mode="reported" if cost is not None else ("included" if is_plan else "unknown"),
             session_id=str(record.get("sessionID") or path.parent.name),
             source_ref=str(path),
         )

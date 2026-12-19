@@ -112,8 +112,9 @@ class AstrBotAdapter:
                 cost = deepseek_model_spend(
                     model, input_tokens, cache_read, 0, output_tokens, ts_ms
                 )
-                currency = "CNY"
-                cost_mode = "computed"
+                if cost is not None:
+                    currency = "CNY"
+                    cost_mode = "computed"
             yield UsageEvent(
                 event_id=event_id("astrbot", db, row["id"]),
                 adapter=self.name,

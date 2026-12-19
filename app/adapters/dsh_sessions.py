@@ -25,6 +25,8 @@ def map_provider(name: str, model: str = "") -> str:
         return "zhipu"
     if name.startswith("commandcode"):
         return "commandcode"
+    if name.startswith("strata"):
+        return "strata"
     if name in GATEWAY_NAMES:
         # magpie is the gateway dsh went through, not the vendor it billed.
         # The model's first segment names a provider (commandcode-plan/…), a
@@ -76,8 +78,9 @@ def events_from_lines(
             cost = deepseek_model_spend(
                 model, input_tokens, cache_read, cache_write, output_tokens, ts_ms
             )
-            currency = "CNY"
-            cost_mode = "computed"
+            if cost is not None:
+                currency = "CNY"
+                cost_mode = "computed"
         message_id = message.get("id") or line
         replay = source.get("replayState")
         response = replay.get("response") if isinstance(replay, dict) else None
