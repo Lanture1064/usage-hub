@@ -298,14 +298,16 @@ function fmtAxis(n) {
   if (n >= 1e4) return `${Math.round(n / 1e4)}万`;
   return String(Math.round(n || 0));
 }
-function fmtMoney(cost) {
-  if (!cost || !Object.keys(cost).length) return "订阅/未计费";
-  const symbols = { CNY: "¥", USD: "$" };
+function fmtMoney(cost, mode) {
+  if (!cost || !Object.keys(cost).length) {
+    if (mode === "included") return "套餐内";
+    return mode === "unknown" ? "未定价" : "暂无金额";
+  }
   return Object.entries(cost)
     .map(([cur, val]) => {
-      const n = Number(val);
-      const digits = n > 0 && n < 0.01 ? 4 : 2;
-      return `${symbols[cur] || cur + " "}${n.toFixed(digits)}`;
+      const amount = Math.abs(Number(val));
+      const digits = amount && amount < 0.01 ? (amount < 0.0001 ? 8 : 4) : 2;
+      return money(cur, val, digits);
     })
     .join(" + ");
 }
@@ -501,8 +503,10 @@ function renderProviders(summary) {
     tr.append(el("td", "num", fmtInt(item.tokens.input)));
     tr.append(el("td", "num", fmtInt(item.tokens.output)));
     tr.append(el("td", "num", fmtInt(item.tokens.cache_read)));
-    const credit = item.provider === "commandcode";
-    tr.append(el("td", "num", credit ? `≈ ${fmtMoney(item.cost)}` : fmtMoney(item.cost)));
+    const credit = item.provider === "commandcode" && item.cost_mode === "reported"
+      && item.cost?.USD != null && Object.keys(item.cost).length === 1;
+    const amount = fmtMoney(item.cost, item.cost_mode);
+    tr.append(el("td", "num", credit ? `≈ ${amount}` : amount));
     const mode = el("td", "num");
     const label = credit
       ? "GOAT 额度"
@@ -514,10 +518,10 @@ function renderProviders(summary) {
   host.append(table);
 }
 
-function money(currency, value) {
+function money(currency, value, digits = 2) {
   if (value == null) return "—";
   const symbol = currency === "USD" ? "$" : currency === "CNY" ? "¥" : currency ? `${currency} ` : "";
-  return `${symbol}${Number(value).toFixed(2)}`;
+  return `${symbol}${Number(value).toFixed(digits)}`;
 }
 
 function quotaMeter(w) {
@@ -688,7 +692,7 @@ function renderClients(rows) {
     tr.append(el("td", "num", fmtInt(item.tokens.input)));
     tr.append(el("td", "num", fmtInt(item.tokens.output)));
     tr.append(el("td", "num", fmtInt(item.tokens.cache_read)));
-    tr.append(el("td", "num", fmtMoney(item.cost)));
+    tr.append(el("td", "num", fmtMoney(item.cost, item.cost_mode)));
     const share = total ? (item.tokens.total / total) * 100 : 0;
     const cell = el("td", "num");
     const wrap = el("div", "share");
